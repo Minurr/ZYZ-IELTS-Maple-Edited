@@ -161,7 +161,8 @@ def summary_records(raw):
     records = []
     for item in items if isinstance(items, list) else []:
         data = item.get('data') if isinstance(item, dict) and isinstance(item.get('data'), dict) else item
-        if isinstance(data, dict): records.append(data)
+        if isinstance(data, dict):
+            records.append(dict(data, id=data.get('id') or item.get('recordId')))
     return records
 
 def publication_of(record):
@@ -203,8 +204,51 @@ def latest_attempts(records, papers, start, end, listening_types=None, publicati
                 slot[1] += 1
                 if isinstance(flag, dict) and flag.get('ok') is True: slot[0] += 1
             typed = {name: dict(earned=values[0], possible=values[1]) for name, values in buckets.items()}
-        found[exam_id] = dict(at=moment, correct=correct, total=total, questionTypes=typed)
+        found[exam_id] = dict(at=moment, correct=correct, total=total, questionTypes=typed, recordId=record.get('id'), publicationVerified=bool(publication_id and marked == publication_id))
     return found
+
+def history_groups(exams, records, grade, class_name):
+    published = {exam['id']: exam for exam in exams}
+    eligible = [exam for exam in exams if audience_includes(exam, grade, class_name)]
+    papers = {exam['id']: {part['id'] for part in exam['papers']} for exam in exams}
+    bounds = {exam['id']: (parse_when(exam['startAt']), parse_when(exam['endAt'])) for exam in eligible}
+    grouped = {}
+    for record in records:
+        if not record.get('id') or record.get('suiteEntrySummaries') or record.get('suiteEntries'):
+            continue
+        paper_id = record.get('examId')
+        moment = record_moment(record)
+        marker = publication_of(record)
+        if marker:
+            exam = published.get(marker)
+        elif moment:
+            candidates = [exam for exam in eligible if paper_id in papers[exam['id']]
+                          and bounds[exam['id']][0] <= moment <= bounds[exam['id']][1]]
+            exam = candidates[0] if len(candidates) == 1 else None
+        else:
+            exam = None
+        if not exam or exam['mode'] != 'suite' or paper_id not in papers[exam['id']] or not moment:
+            continue
+        grouped.setdefault(exam['id'], []).append((moment, paper_id, str(record['id'])))
+    result = []
+    for exam_id, rows in grouped.items():
+        exam = published[exam_id]
+        order = {part['id']: index for index, part in enumerate(exam['papers'])}
+        # Keep repeated attempts as separate records. Collect one current result per part.
+        latest = {}
+        for moment, paper_id, record_id in sorted(rows):
+            latest[paper_id] = record_id
+        ids = [latest[paper_id] for paper_id in sorted(latest, key=order.get)]
+        result.append(dict(id='published-suite:' + exam_id, title=exam['title'], subject=exam['subject'],
+                           totalParts=len(exam['papers']), recordIds=ids))
+    return result
+
+
+def load_history_exams(data_dir):
+    path = Path(data_dir) / 'exams.sqlite3'
+    with closing(connect(path)) as con:
+        return [row_exam(row) for row in con.execute('SELECT * FROM published_exams').fetchall()]
+
 
 def student_result(exam, attempts):
     papers = exam['papers']
@@ -238,7 +282,11 @@ def class_results(exam, people, listening_types=None):
         if key not in grouped: continue
         attempts = latest_attempts(person.get('records') or [], exam['papers'], start, end, listening_types, exam.get('id'))
         result = student_result(exam, attempts)
-        grouped[key].append(dict(name=person['name'], **result))
+        for paper in result['paperStatus']:
+            attempt = attempts.get(paper['id'], {})
+            paper['recordId'] = attempt.get('recordId')
+            paper['publicationVerified'] = attempt.get('publicationVerified', False)
+        grouped[key].append(dict(name=person['name'], userId=person.get('userId'), **result))
     cards = []
     for grade, class_name in class_targets(exam):
         members = grouped[(grade, class_name)]
@@ -265,6 +313,7 @@ def class_results(exam, people, listening_types=None):
 
 def install_exams(app, is_admin, user, data_dir, root, account_db):
     from flask import jsonify, request
+    from teacher_scope import scope, can_publish, can_see, can_see_student
     path = Path(data_dir) / 'exams.sqlite3'
     app.config['EXAM_ACCOUNT_DB'] = account_db
     def known():
@@ -278,25 +327,60 @@ def install_exams(app, is_admin, user, data_dir, root, account_db):
     @app.get('/api/admin/exams')
     def exam_list():
         if not is_admin(): return jsonify(error='仅管理员可以查看'), 403
+        assigned = scope(account_db, user())
         with closing(connect(path)) as con:
             rows = con.execute('SELECT * FROM published_exams ORDER BY start_at DESC').fetchall()
-        return jsonify(exams=[public(row_exam(row)) for row in rows])
+        return jsonify(exams=[dict(public(exam), canEdit=can_publish(assigned, exam)) for row in rows if can_see(assigned, exam := row_exam(row))],
+                       teacherClasses=sorted(f'{grade}-{name}' for grade, name in assigned) if assigned is not None else None)
     @app.post('/api/admin/exams')
     def exam_create():
         if not is_admin(): return jsonify(error='仅管理员可以发布'), 403
         try: record = validate_exam(request.get_json(silent=True) or {}, known())
         except ValueError as error: return jsonify(error=str(error)), 400
+        if not can_publish(scope(account_db, user()), record):
+            return jsonify(error='只能发布给负责的班级'), 403
         import secrets
         exam_id = secrets.token_hex(8)
         now = datetime.now(TZ).isoformat()
         with closing(connect(path)) as con:
             con.execute('INSERT INTO published_exams VALUES(?,?,?,?,?,?,?,?,?,?,?,0)', (exam_id, record['title'], record['subject'], record['mode'], json.dumps(record['papers'], ensure_ascii=False), json.dumps(record['grades'], ensure_ascii=False), json.dumps(record['classes'], ensure_ascii=False), record['start_at'], record['end_at'], user()['id'], now))
         return jsonify(ok=True, id=exam_id)
+    @app.post('/api/admin/exams/edit')
+    def exam_edit():
+        if not is_admin(): return jsonify(error='仅管理员可以编辑'), 403
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict): return jsonify(error='请求格式无效'), 400
+        assigned = scope(account_db, user())
+        catalog = known() if 'papers' in body else None
+        with closing(connect(path)) as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT * FROM published_exams WHERE id=?', (str(body.get('id') or ''),)).fetchone()
+            if not row or row['cancelled']: return jsonify(error='考试不存在或已撤回'), 404
+            exam = row_exam(row)
+            if not can_publish(assigned, exam): return jsonify(error='无权编辑这场考试'), 403
+            title = re.sub(r'\s+', ' ', str(body.get('title') or '')).strip()[:40] or exam['title']
+            papers = exam['papers']
+            if 'papers' in body:
+                if datetime.now(TZ) >= parse_when(exam['startAt']):
+                    return jsonify(error='考试已开始，请重新打开编辑页，只修改名称'), 409
+                try:
+                    record = validate_exam(dict(exam, title=title, papers=body['papers'],
+                                                start=exam['startAt'], end=exam['endAt']), catalog)
+                except ValueError as error:
+                    return jsonify(error=str(error)), 400
+                papers = record['papers']
+            con.execute('UPDATE published_exams SET title=?, papers=? WHERE id=?',
+                        (title, json.dumps(papers, ensure_ascii=False), exam['id']))
+        return jsonify(ok=True)
+
     @app.post('/api/admin/exams/cancel')
     def exam_cancel():
         if not is_admin(): return jsonify(error='仅管理员可以撤回'), 403
         exam_id = str((request.get_json(silent=True) or {}).get('id') or '')
         with closing(connect(path)) as con:
+            row = con.execute('SELECT * FROM published_exams WHERE id=?', (exam_id,)).fetchone()
+            if row and not can_publish(scope(account_db, user()), row_exam(row)):
+                return jsonify(error='无权操作这场考试'), 403
             changed = con.execute('UPDATE published_exams SET cancelled=1 WHERE id=? AND cancelled=0', (exam_id,)).rowcount
         if not changed: return jsonify(error='考试不存在或已经撤回'), 404
         return jsonify(ok=True)
@@ -306,6 +390,9 @@ def install_exams(app, is_admin, user, data_dir, root, account_db):
         exam_id = str((request.get_json(silent=True) or {}).get('id') or '')
         if not re.fullmatch(r'[0-9a-fA-F]{8,64}', exam_id): return jsonify(error='考试不存在'), 404
         with closing(connect(path)) as con:
+            row = con.execute('SELECT * FROM published_exams WHERE id=?', (exam_id,)).fetchone()
+            if row and not can_publish(scope(account_db, user()), row_exam(row)):
+                return jsonify(error='无权操作这场考试'), 403
             changed = con.execute('DELETE FROM published_exams WHERE id=?', (exam_id,)).rowcount
         if not changed: return jsonify(error='考试不存在'), 404
         return jsonify(ok=True)
@@ -317,6 +404,8 @@ def install_exams(app, is_admin, user, data_dir, root, account_db):
             row = con.execute('SELECT * FROM published_exams WHERE id=?', (exam_id,)).fetchone()
         if not row: return jsonify(error='考试不存在'), 404
         exam = row_exam(row)
+        assigned = scope(account_db, user())
+        if not can_see(assigned, exam): return jsonify(error='无权查看这场考试'), 403
         marks = ','.join('?' for _ in exam['grades'])
         accounts = app.config.get('EXAM_ACCOUNT_DB')
         if accounts is None: return jsonify(error='成绩数据暂不可用'), 500
@@ -324,7 +413,7 @@ def install_exams(app, is_admin, user, data_dir, root, account_db):
             rows = con.execute('SELECT u.id,u.name,p.grade,p.class_name,s.data AS state FROM profiles p JOIN users u ON u.id=p.user_id LEFT JOIN states s ON s.user_id=p.user_id WHERE p.school=? AND p.grade IN (%s)' % marks, ('sample_school', *exam['grades'])).fetchall()
         people = []
         for item in rows:
-            if not audience_includes(exam, item['grade'], item['class_name']): continue
+            if not audience_includes(exam, item['grade'], item['class_name']) or not can_see_student(assigned, item['grade'], item['class_name']): continue
             try: state=json.loads(item['state'] or '{}')
             except (TypeError, json.JSONDecodeError): state={}
             records=summary_records(json.dumps(state.get('practiceSummaries') or []))
@@ -332,9 +421,23 @@ def install_exams(app, is_admin, user, data_dir, root, account_db):
                 flags=detail_index(state)
                 for record in records:
                     record['_answerFlags']=flags.get(str(record.get('id') or ''), {})
-            people.append(dict(name=item['name'], grade=item['grade'], className=item['class_name'] or '', records=records))
+            people.append(dict(userId=item['id'], name=item['name'], grade=item['grade'], className=item['class_name'] or '', records=records))
         types=load_listening_type_map(root) if exam['subject']=='listening' else None
-        return jsonify(exam=public(exam), classes=class_results(exam, people, types))
+        result = class_results(exam, people, types)
+        if assigned is not None:
+            result = [item for item in result if (item['grade'], str(item.get('className') or '')) in assigned]
+        return jsonify(exam=public(exam), classes=result)
+    @app.get('/api/exams/history-groups')
+    def exam_history_groups():
+        current = user()
+        if not current: return jsonify(error='请先登录'), 401
+        with account_db() as con:
+            row = con.execute("SELECT json_extract(data, '$.practiceSummaries') FROM states WHERE user_id=?",
+                              (current['id'],)).fetchone()
+        records = summary_records(row[0] if row else None)
+        return jsonify(groups=history_groups(load_history_exams(data_dir), records,
+                                             current.get('grade'), current.get('class_name')))
+
     @app.get('/api/exams/mine')
     def exams_mine():
         current = user()

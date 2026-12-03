@@ -38,19 +38,41 @@
         essay.style.height = height + 'px';
     }
 
+    function mountTranslationQuestions() {
+        const lines = task.prompt.split(/\r?\n/);
+        if (!lines.every((line, i) => line.startsWith((i + 1) + '. '))) return;
+        const saved = (task.text || '').split('\n');
+        const list = document.createElement('div');
+        const fields = [];
+        list.style.cssText = 'display:grid;gap:22px;margin:18px 0';
+        for (const [index, question] of lines.entries()) {
+            const label = document.createElement('label');
+            label.style.cssText = 'display:grid;gap:8px;font-weight:600';
+            const input = document.createElement('textarea');
+            input.rows = 2;
+            input.placeholder = '输入本句的英文译文';
+            input.style.cssText = 'box-sizing:border-box;width:100%;padding:10px;font:inherit;font-weight:400;color:inherit;background:transparent;border:1px solid #9ba6ac;border-radius:6px;resize:vertical';
+            const prefix = (index + 1) + '. ';
+            input.value = (saved[index] || '').startsWith(prefix) ? saved[index].slice(prefix.length) : saved[index] || '';
+            fields.push(input);
+            label.append(document.createTextNode(question), input);
+            list.append(label);
+        }
+        list.oninput = () => {
+            const answers = fields.map(field => field.value.replace(/\s+/g, ' ').trim());
+            essay.value = answers.some(Boolean) ? answers.map((answer,i) => (i+1) + '. ' + answer).join('\n') : '';
+            paintCount();
+        };
+        $('task-prompt').hidden = true;
+        draftBox.hidden = true;
+        $('task-prompt').after(list);
+        translationFields = fields;
+    }
+    let translationFields = [];
     function paintCount() {
         const count = words(essay.value);
-        const minimum = task && task.minWords ? task.minWords : 0;
         countEl.textContent = count;
-        countLine.classList.toggle('is-short', !finished && count <= 100);
-        countLine.classList.toggle('is-low', !finished && count > 100 && minimum && count < minimum);
-        const note = $('word-note');
-        if (note && !finished) {
-            if (count <= 100) note.textContent = '100 词以内不能提交';
-            else if (minimum && count < minimum) note.textContent = '建议至少 ' + minimum + ' 词，仍可提交';
-            else note.textContent = '';
-        }
-        if (!finished) submit.disabled = count <= 100;
+        if (!finished) submit.disabled = task?.minWords === 0 ? !essay.value.trim() : count <= 100;
         grow();
     }
 
@@ -60,6 +82,7 @@
         submit.hidden = true;
         submit.disabled = true;
         essay.readOnly = true;
+        for (const field of translationFields) field.readOnly = true;
         timer.textContent = '已提交';
         timer.classList.remove('is-low', 'paused');
         $('footer-min').textContent = '已提交';
@@ -76,7 +99,7 @@
         banner.textContent = '已提交 · ' + count + ' 词 · 等待老师批改';
         const body = document.createElement('div');
         body.className = 'wr-submitted-text';
-        body.textContent = essay.value;
+        body.textContent = translationFields.length ? '' : essay.value;
         view.replaceChildren(banner, body);
     }
 
@@ -177,7 +200,7 @@
     async function send(manual) {
         if (sending || review || finished) return;
         const count = words(essay.value);
-        if (count <= 100) {
+        if (task?.minWords === 0 ? !essay.value.trim() : count <= 100) {
             paintCount();
             return;
         }
@@ -191,6 +214,11 @@
             });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || '提交失败');
+            if (task.minWords === 0) {
+                finished = true;
+                location.replace('writing-review.html?task=' + encodeURIComponent(taskId));
+                return;
+            }
             showSubmitted(data.wordCount);
         } catch (error) {
             sending = false;
@@ -213,7 +241,7 @@
         expired = true;
         timer.textContent = clock(0);
         timer.classList.add('is-low');
-        if (words(essay.value) > 100) send(false);
+        if (task?.minWords === 0 ? essay.value.trim() : words(essay.value) > 100) send(false);
         else {
             const note = $('word-note');
             if (note) note.textContent = windowLeft() <= 0 ? '任务已结束，100 词以内不能提交' : '时间到了，写满 101 词后再提交';
@@ -306,10 +334,22 @@
         $('candidate-id').textContent = data.name || '';
         $('task-title').textContent = task.title;
         $('task-prompt').textContent = task.prompt;
-        $('sub-header-part').textContent = task.kind === 'task1' ? 'Task 1' : 'Task 2';
+        $('sub-header-part').textContent = ({translation:'句子翻译',general:'通用作业',task1:'Task 1',task2:'Task 2'})[task.kind];
         $('sub-header-instruction').textContent = 'Write at least ' + task.minWords + ' words.';
-        $('footer-part').textContent = task.kind === 'task1' ? 'Task 1' : 'Task 2';
+        $('footer-part').textContent = ({translation:'句子翻译',general:'通用作业',task1:'Task 1',task2:'Task 2'})[task.kind];
         $('footer-min').textContent = '至少 ' + task.minWords + ' 词';
+        if (task.minWords === 0) {
+            const instruction = task.kind === 'translation' ? '请在每道中文题目下填写英文译文。' : '请根据题目填写答案。';
+            $('sub-header-instruction').textContent = instruction;
+            $('footer-min').textContent = '';
+            essay.placeholder = task.kind === 'translation' ? '输入英文译文' : '输入作业答案';
+            if (task.kind === 'translation') {
+                $('left').append($('right'));
+                $('left').style.cssText = 'width:100%;flex:1';
+                $('right').style.cssText = 'width:100%;height:auto;overflow:visible;padding:12px 0';
+                $('divider').style.display = 'none';
+            }
+        }
         if (task.imageId) {
             const image = $('task-image');
             image.hidden = true;
@@ -318,10 +358,12 @@
             image.src = '/writing-image/' + encodeURIComponent(task.imageId);
         }
         if (task.text) essay.value = task.text;
+        if (task.kind === 'translation') mountTranslationQuestions();
         paintCount();
         requestAnimationFrame(grow);
 
         if (review || task.mine?.submitted) {
+            if (task.minWords === 0) { location.replace('writing-review.html?task=' + encodeURIComponent(taskId)); return; }
             showSubmitted(task.wordCount || words(task.text || ''));
             paintFeedback(task.feedback, task.text || '');
             return;

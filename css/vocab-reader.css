@@ -547,10 +547,12 @@ mark.vocab-highlight:active,
     margin: 0 0 12px 0;
 }
 
-.vocab-question-group .vocab-answer-blank {
-    display: inline-block;
+.vocab-question-group .vocab-answer-blank,
+.reader-split-group .vocab-answer-blank {
+    display: inline;
     margin-inline: 0.2em;
     color: #64748b;
+    white-space: nowrap;
     user-select: text;
 }
 
@@ -560,8 +562,34 @@ mark.vocab-highlight:active,
 }
 
 .vocab-question-group .vocab-question-option,
-.vocab-question-group .vocab-question-pool {
+.reader-split-group .vocab-question-option {
+    display: block;
+    margin: 0.15em 0 0.45em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.vocab-question-group .vocab-question-option,
+.vocab-question-group .vocab-question-pool,
+.reader-split-group .vocab-question-option,
+.reader-split-group .vocab-question-pool {
     user-select: text !important;
+}
+
+.vocab-question-group table,
+.reader-split-group table {
+    width: 100% !important;
+    max-width: 100%;
+    table-layout: auto !important;
+}
+
+.vocab-question-group td,
+.vocab-question-group th,
+.reader-split-group td,
+.reader-split-group th {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
 }
 
 /* 划词轻提示 Toast (仿 untitled.html) */

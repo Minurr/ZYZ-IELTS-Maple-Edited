@@ -21,7 +21,7 @@
     }
 
     function kindName(kind) {
-        return kind === 'task1' ? '小作文 Task 1' : '大作文 Task 2';
+        return ({'translation': '句子翻译', 'general': '通用作业', 'task1': '小作文 Task 1', 'task2': '大作文 Task 2'})[kind];
     }
 
     function fail(message) {
@@ -32,6 +32,7 @@
     }
 
     $('rv-back').onclick = () => {
+        if (window.parent !== window) { parent.postMessage({type:'WRITING_DONE',taskId},location.origin); return; }
         if (history.length > 1) history.back();
         else location.href = '/';
     };
@@ -200,18 +201,39 @@
         }, 1500);
     });
 
+    let reviewTicket = 0;
     (async function load() {
         if (!taskId) { fail('链接不完整，请从写作记录重新打开。'); return; }
+        const ticket = ++reviewTicket;
         try {
             const response = await fetch('/api/writing/task?id=' + encodeURIComponent(taskId) + '&review=1', {
                 headers, cache: 'no-store'
             });
             const data = await response.json();
+            if (ticket !== reviewTicket) return;
             if (!response.ok) throw new Error(data.error || '无法打开这篇作文');
 
             const task = data.task || {};
             const feedback = task.feedback || null;
             const essay = task.text || '';
+            if (task.minWords === 0) {
+                document.title = task.title;
+                document.querySelector('.rv-title').textContent = kindName(task.kind);
+                $('rv-heading').textContent = task.title;
+                document.querySelector('.rv-paper-head strong').textContent = task.kind === 'translation' ? '逐题反馈' : '我的作答';
+                document.querySelector('.rv-side').hidden = true;
+                const verdicts = feedback?.verdicts;
+                const ready = task.kind === 'translation' && Array.isArray(verdicts) && verdicts.length > 0 && verdicts.every(item => typeof item === 'boolean');
+                const pending = task.kind === 'translation' && !ready;
+                const score = ready ? '正确 ' + verdicts.filter(Boolean).length + '/' + verdicts.length : '';
+                $('rv-meta-line').textContent = score ? score + (task.rating ? '　教师评级　' + task.rating : '') : (task.rating ? '教师评级　' + task.rating : (pending ? '等待 AI 批改' : '待教师评级'));
+                $('rv-paper-meta').textContent = pending ? '已提交，AI 正在批改…' : (score || '已提交');
+                window.renderHomeworkAnswers($('rv-essay'),task,essay,feedback?.comment,verdicts);
+                $('rv-loading').hidden = true;
+                $('rv-main').hidden = false;
+                if (pending) setTimeout(() => { if (ticket === reviewTicket) load(); }, 4000);
+                return;
+            }
             const marks = marksOf(feedback);
             const wordCount = task.wordCount ?? (essay.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*|[\u4e00-\u9fff]/g) || []).length;
 
@@ -259,10 +281,21 @@
 
             paintEssay(essay, marks);
             paintSide(feedback, essay, marks);
+            if (feedback) {
+                const download = $('rv-docx');
+                download.hidden = false;
+                download.onclick = () => {
+                    download.disabled = true;
+                    window.ieltsDownloadUrl('/api/writing/docx?task=' + encodeURIComponent(taskId));
+                    setTimeout(() => { download.disabled = false; }, 1200);
+                };
+            }
 
             $('rv-loading').hidden = true;
             $('rv-main').hidden = false;
         } catch (error) {
+            if (ticket !== reviewTicket) return;
+            if (!$('rv-main').hidden) { setTimeout(() => { if (ticket === reviewTicket) load(); }, 10000); return; }
             fail(error.message || '打开失败，请稍后重试。');
         }
     })();

@@ -525,7 +525,7 @@
         Array.prototype.forEach.call(doc.scripts || [], function (script) {
             if (cues.length) return;
             var text = script.textContent || '';
-            var match = /(?:(?:transcriptLines|rawTranscript|transcriptBlocks)\s*:|(?:TRANSCRIPT_PARAGRAPHS|TRANS_RAW|FULL_TRANSCRIPT)\s*=)\s*\[/i.exec(text);
+            var match = /(?:["']?(?:transcriptLines|rawTranscript|transcriptBlocks)["']?\s*:|(?:TRANSCRIPT_PARAGRAPHS|TRANS_RAW|FULL_TRANSCRIPT)\s*=)\s*\[/i.exec(text);
             if (!match) return;
             var rows = literalArray(text, match.index + match[0].length - 1);
             if (!rows) return;
@@ -586,7 +586,68 @@
             + '#transcript-content .t-line.is-timed{cursor:pointer}#transcript-content .t-line.is-timed:hover{background:#f3f7f4}';
         (doc.head || doc.documentElement).appendChild(style);
         var words = [];
-        var cues = transcriptCues(doc);
+        var cues = [];
+        function cueText(value) {
+            return String(value || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+        }
+        function transcriptLines() {
+            var marked = content.querySelectorAll('.t-line');
+            var nodes = marked.length ? marked : content.querySelectorAll('p');
+            return Array.prototype.filter.call(nodes, function (line) {
+                return cueText(line.textContent) && !line.closest('button,h4');
+            });
+        }
+        function visibleAudio() {
+            var list = Array.prototype.slice.call(doc.querySelectorAll('audio'));
+            return list.find(function (item) {
+                var page = item.closest('.test-page');
+                return !page || doc.defaultView.getComputedStyle(page).display !== 'none';
+            }) || list[0];
+        }
+        function useIndexedAudio(path) {
+            if (!/^\/assets\/generated\/listening-audio\/[a-f0-9]{64}\.m4a$/.test(path || '')) return;
+            var audio = visibleAudio();
+            if (!audio || audio.dataset.indexedAudio === path) return;
+            var original = audio.getAttribute('src') || '';
+            var time = audio.currentTime || 0;
+            var playing = !audio.paused;
+            var rate = audio.playbackRate || 1;
+            audio.dataset.indexedAudio = path;
+            audio.addEventListener('error', function restore() {
+                if (audio.dataset.indexedAudio !== path) return;
+                audio.removeEventListener('error', restore);
+                delete audio.dataset.indexedAudio;
+                if (original) audio.src = original;
+            });
+            audio.src = path;
+            audio.playbackRate = rate;
+            audio.addEventListener('loadedmetadata', function resume() {
+                audio.removeEventListener('loadedmetadata', resume);
+                if (time > 0.2 && time < audio.duration - 0.2) audio.currentTime = time;
+                if (playing) audio.play().catch(function () {});
+            });
+        }
+        var timelineUrl = new URL(state.sourceUrl, global.location.href);
+        timelineUrl.pathname += '.words-v1.json';
+        global.fetch(timelineUrl.href, {credentials: 'same-origin', cache: 'no-store'}).then(function (response) {
+            if (!response.ok) throw Error('missing timeline');
+            return response.json();
+        }).then(function (timeline) {
+            var rows = Array.isArray(timeline.rows) ? timeline.rows : [];
+            var lines = transcriptLines();
+            useIndexedAudio(timeline.indexedAudio);
+            if (rows.length && rows.length === lines.length) {
+                cues = rows.map(function (row, index) {
+                    var words = row && row.words;
+                    return words && words.length ? { start: words[0][2], text: cueText(lines[index].textContent), line: lines[index] } : null;
+                }).filter(Boolean);
+            } else {
+                var timed = rows.filter(function (row) { return row && row.words && row.words.length; });
+                cues = timed.length ? timed.map(function (row) {
+                    return { start: row.words[0][2], text: cueText(row.text) };
+                }) : transcriptCues(doc);
+            }
+        }).catch(function () { cues = transcriptCues(doc); }).then(bindSeek);
         var observer = new doc.defaultView.MutationObserver(function () { paint(); });
         function terms() {
             return Array.from(new Set(words.map(function (row) {
@@ -595,12 +656,18 @@
         }
         function bindSeek() {
             if (!cues.length) return;
-            var lines = content.querySelectorAll('.t-line');
+            var lines = transcriptLines();
             Array.prototype.forEach.call(lines, function (line) {
                 if (line.dataset.seekReady) return;
-                var text = (line.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                var cue = cues.find(function (item) { return text.indexOf(item.text) !== -1 || item.text.indexOf(text) !== -1; });
+                var text = cueText(line.textContent);
+                var direct = cues.filter(function (item) { return item.line === line; });
+                var matches = direct.length ? direct : cues.filter(function (item) { return item.text === text; });
+                if (!matches.length && text.length >= 16) matches = cues.filter(function (item) {
+                    return item.text.length >= 16 && (text.includes(item.text) || item.text.includes(text));
+                });
+                var cue = matches.length === 1 && matches[0];
                 if (!cue) return;
+                line.classList.add('t-line');
                 line.dataset.seekReady = '1';
                 line.classList.add('is-timed');
                 line.title = '播放这一句';
@@ -608,7 +675,7 @@
                     if (event.target.closest('button,a,input,textarea,select')) return;
                     var selection = doc.defaultView.getSelection();
                     if (selection && !selection.isCollapsed && content.contains(selection.anchorNode)) return;
-                    var audio = doc.querySelector('audio');
+                    var audio = visibleAudio();
                     if (!audio) return;
                     audio.currentTime = cue.start;
                     audio.play().catch(function () {});
@@ -1121,11 +1188,10 @@
     function adaptFrameUi() {
         var doc = getFrameDocument();
         if (!doc || !doc.body) return;
-        installPublishedHoldCover();
         ensureTranscriptDictionary(doc);
         if (global.ListeningSharedShell) {
             global.ListeningSharedShell.mount({ frame: getFrame(), part: resolveDefaultListeningPart(),
-                candidateCode: resolveCandidateCode(), toggleTimer: function () {
+                candidateCode: resolveCandidateCode(), examListening: publishedHoldActive(), submitPart: publishedHoldActive() ? submitPublishedPart : null, toggleTimer: function () {
                     updateClockPause(!state.running); updateTimerDisplay();
                 }, exit: function () {
                     if (!global.confirm('退出并放弃本次练习？本次答案将不提交。')) return;
@@ -1338,18 +1404,15 @@
         cover.append(back);
     }
 
-    function installPublishedHoldCover() {
-        if (!publishedHoldActive() || state.holdCoverInstalled) return;
-        var doc = getFrameDocument();
-        if (!doc) return;
-        state.holdCoverInstalled = true;
-        doc.addEventListener('click', function (event) {
-            var target = event.target && event.target.closest ? event.target.closest('button, input[type="button"], input[type="submit"]') : null;
-            if (!target) return;
-            var text = (target.textContent || target.value || '').replace(/\s+/g, '');
-            if (target.id !== 'finish-btn' && !/提交|交卷|完成|Submit|Finish/i.test(text)) return;
-            showHoldCover('确认提交后进入下一篇。如果取消了提交，可以返回题目。', true);
-        }, true);
+    function submitPublishedPart(button) {
+        var win = button.ownerDocument.defaultView;
+        var originalConfirm = win.confirm;
+        try {
+            win.confirm = function () { return true; };
+            button.click();
+        } finally {
+            win.confirm = originalConfirm;
+        }
     }
 
     function announcePublishedHold(payload) {
@@ -1362,13 +1425,15 @@
         });
         var score = payload && payload.scoreInfo || {};
         showHoldCover('这一篇已交上');
-        forwardToParent({
+        var completion = {
             type: 'PUBLISHED_PASSAGE_DONE',
             examId: state.examId,
             correct: Number(score.correct != null ? score.correct : score.correctAnswers) || rows.filter(function (row) { return row.ok; }).length,
             total: Number(score.total != null ? score.total : score.totalQuestions) || rows.length,
             rows: rows
-        });
+        };
+        global.getPublishedListeningCompletion = function () { return completion; };
+        global.parent.postMessage(completion, global.location.origin);
     }
 
     function handleMessage(event) {
@@ -1408,7 +1473,7 @@
             }
             if (event.data.type === 'PRACTICE_COMPLETE') {
                 if(state.reviewMode)return;
-                if (publishedHoldActive()) { saveListeningDirectly(framePayload); return; }
+                if (publishedHoldActive()) { showHoldCover('正在保存本部分作答，请稍候…'); saveListeningDirectly(framePayload); return; }
                 global.ListeningSharedShell?.submission(framePayload);
                 if(!state.suiteSessionId&&global.IELTS_ACCOUNT?.id&&global.IELTSCloudTransaction&&global.AppData?.practice?.completeAttempt){saveListeningDirectly(framePayload);return;}
             }

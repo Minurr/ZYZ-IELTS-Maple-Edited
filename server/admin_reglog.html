@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>注册日志 · IELTS</title><script src="/account-bootstrap.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f3;color:#172f2a;font:15px/1.6 system-ui,sans-serif}main{max-width:1180px;margin:auto;padding:28px 18px}header{display:flex;justify-content:space-between;align-items:center;gap:12px}a{color:#087e66}
+.note{color:#4d635c;margin:8px 0 16px}table{width:100%;border-collapse:collapse;background:white;border:1px solid #e1e9e4;border-radius:14px;overflow:hidden}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #e7eeea;vertical-align:top}th{background:#f7fbf8;font-size:13px;color:#4d635c}td{font-size:14px}.muted{color:#70827b}.ip{font-family:ui-monospace,monospace}
+</style></head><body><main>
+<header><h1>注册日志</h1><a href="/teacher">返回教师工作台</a></header>
+<p class="note">IP 来自注册当时的访问记录。MAC 地址浏览器不会上传，服务器从没有记录过，历史记录也无法补回。</p>
+<p id="status" role="status">正在加载…</p>
+<div style="overflow:auto"><table><thead><tr><th>时间</th><th>用户名</th><th>学校</th><th>IP</th><th>MAC</th></tr></thead><tbody id="rows"></tbody></table></div>
+<script>
+const statusEl=document.getElementById('status'),rows=document.getElementById('rows');
+function cell(value,className){const td=document.createElement('td');if(className)td.className=className;td.textContent=value||'—';return td;}
+fetch('/api/admin/reglog',{headers:{'X-IELTS-User':window.IELTS_ACCOUNT&&IELTS_ACCOUNT.id||''},cache:'no-store'})
+.then(r=>r.json().then(d=>({ok:r.ok,d}))).then(({ok,d})=>{
+  if(!ok)throw Error(d.error||'无法查看注册日志');
+  const items=d.items||[];
+  const withIp=items.filter(item=>item.ip).length;
+  statusEl.textContent=`共 ${items.length} 条，其中 ${withIp} 条有 IP`;
+  for(const item of items){
+    const tr=document.createElement('tr');
+    const when=item.created?new Date(item.created*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}):(item.matched?'':'更早的账号，没有注册时间');
+    tr.append(cell(when),cell(item.matched?item.username:(item.username||'未能对应到现有账号')),cell(item.school,'muted'),cell(item.ip||'没有记录','ip'),cell('未记录','muted'));
+    rows.append(tr);
+  }
+}).catch(error=>{statusEl.textContent=error.message||'加载失败';});
+</script></main></body></html>

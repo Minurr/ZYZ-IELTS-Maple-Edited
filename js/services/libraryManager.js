@@ -213,7 +213,7 @@
 
         resolveScriptPathRoot(type) {
             const defaultRoot = type === 'reading'
-                ? '睡着过项目组/2. 所有文章(11.20)[192篇]/'
+                ? 'ReadingPractice/'
                 : 'ListeningPractice/';
             try {
                 if (type === 'reading') {
@@ -241,7 +241,7 @@
 
         defaultPathRoot(type) {
             return type === 'reading'
-                ? '睡着过项目组/2. 所有文章(11.20)[192篇]/'
+                ? 'ReadingPractice/'
                 : 'ListeningPractice/';
         }
 

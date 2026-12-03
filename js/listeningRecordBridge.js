@@ -411,7 +411,9 @@
       var resultCell = cells.length >= 4 ? cells[3] : null;
       var resultText = getText(resultCell);
       var resultClass = String(resultCell && resultCell.className || '');
-      var sameAnswer = !!userAnswer && normalizeComparableAnswer(userAnswer) === normalizeComparableAnswer(correctAnswer);
+      var sameAnswer = correctAnswer.includes('|')
+        ? compareAgainstAccepted(userAnswer, correctAnswer, 'text')
+        : !!userAnswer && normalizeComparableAnswer(userAnswer) === normalizeComparableAnswer(correctAnswer);
       var isCorrect = sameAnswer;
       if (!isCorrect && resultCell && options.checker) {
         isCorrect = options.checker(resultText, resultClass, resultCell);
@@ -466,6 +468,9 @@
         var userAnswer = cleanAnswer(getText(userBadge));
         var correctAnswer = cleanAnswer(getText(correctBadge));
         var isCorrect = !!userBadge && userBadge.classList.contains('badge') && !userBadge.classList.contains('bad');
+        if (!isCorrect && correctAnswer.includes('|')) {
+          isCorrect = compareAgainstAccepted(userAnswer, correctAnswer, 'text');
+        }
         return makeDetail(question, userAnswer, correctAnswer, isCorrect, normalizeAcceptedAnswers(correctAnswer, 'text'));
       });
     }

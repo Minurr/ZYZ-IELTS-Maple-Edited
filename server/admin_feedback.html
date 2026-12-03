@@ -2,9 +2,9 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>问题反馈 · IELTS</title><script src="/account-bootstrap.js"></script>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f6f3;color:#172f2a;font:15px/1.6 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:28px 18px}header{display:flex;justify-content:space-between;align-items:center;gap:12px}a{color:#087e66}article{background:white;border:1px solid #e1e9e4;border-radius:14px;padding:18px 20px;margin-top:14px}h2{margin:0 0 6px;font-size:18px}small{color:#70827b}.detail{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0}
-.actions{display:flex;justify-content:flex-end;margin-top:12px}.delete{border:1px solid #d9b4b4;background:#fff;color:#9b3030;border-radius:7px;padding:6px 12px;cursor:pointer}.delete:disabled{opacity:.55;cursor:wait}
+.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}.delete,.resolve{border:1px solid #d9b4b4;background:#fff;color:#9b3030;border-radius:7px;padding:6px 12px;cursor:pointer}.resolve{border-color:#b7d4c6;color:#087e66}.delete:disabled,.resolve:disabled{opacity:.55;cursor:wait}article.resolved{background:#f4faf7}article.resolved h2::after{content:'已修复';margin-left:8px;font-size:12px;font-weight:650;color:#087e66;background:#e6f4ee;border-radius:6px;padding:2px 8px;vertical-align:2px}
 </style></head><body><main>
-<header><h1>问题反馈</h1><a href="/admindata">返回教师工作台</a></header>
+<header><h1>问题反馈</h1><a href="/teacher">返回教师工作台</a></header>
 <p id="status" role="status">正在加载…</p>
 <div id="list"></div>
 <script>
@@ -19,11 +19,26 @@ fetch('/api/admin/feedback',{headers:{'X-IELTS-User':window.IELTS_ACCOUNT&&IELTS
   statusEl.textContent=items.length?`最近 ${items.length} 条`:'还没有反馈';
   for(const item of items){
     const card=document.createElement('article');
+    if(item.resolved)card.classList.add('resolved');
     const title=document.createElement('h2');title.append(text(item.title));
     const meta=document.createElement('small');
     meta.append(text(`${item.module} · ${item.name} · ${new Date(item.created*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})}`));
     const detail=document.createElement('p');detail.className='detail';detail.append(text(item.detail));
     const actions=document.createElement('div');actions.className='actions';
+    const resolve=document.createElement('button');resolve.type='button';resolve.className='resolve';
+    const paintResolve=()=>{resolve.textContent=item.resolved?'取消已修复':'标为已修复';card.classList.toggle('resolved',item.resolved);};
+    paintResolve();
+    resolve.onclick=async()=>{
+      resolve.disabled=true;
+      try{
+        const response=await fetch('/api/admin/feedback/resolve',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-IELTS-User':window.IELTS_ACCOUNT?.id||''},body:JSON.stringify({id:item.id,resolved:!item.resolved})});
+        const result=await response.json();
+        if(!response.ok)throw Error(result.error||'更新失败');
+        item.resolved=result.resolved;
+        paintResolve();
+      }catch(error){statusEl.textContent=error.message||'更新失败';}
+      finally{resolve.disabled=false;}
+    };
     const remove=document.createElement('button');remove.type='button';remove.className='delete';remove.textContent='删除';
     remove.onclick=async()=>{
       if(!confirm(`确认删除「${item.title}」这条反馈？`))return;
@@ -35,7 +50,7 @@ fetch('/api/admin/feedback',{headers:{'X-IELTS-User':window.IELTS_ACCOUNT&&IELTS
         card.remove();count--;statusEl.textContent=count?`最近 ${count} 条`:'还没有反馈';
       }catch(error){statusEl.textContent=error.message||'删除失败';remove.disabled=false;remove.textContent='重试删除';}
     };
-    actions.append(remove);card.append(title,meta,detail,actions);list.append(card);
+    actions.append(resolve,remove);card.append(title,meta,detail,actions);list.append(card);
   }
 }).catch(error=>{statusEl.textContent=error.message||'加载失败';});
 </script></main></body></html>

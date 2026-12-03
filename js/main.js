@@ -1462,7 +1462,7 @@ function resolveScriptPathRoot(type) {
         return manager.resolveScriptPathRoot(type);
     }
     return type === 'reading'
-        ? '睡着过项目组/2. 所有文章(11.20)[192篇]/'
+        ? 'ReadingPractice/'
         : 'ListeningPractice/';
 }
 
@@ -1786,11 +1786,49 @@ function setupPracticeHistoryInteractions() {
         return;
     }
 
-    const handleDetails = (recordId, event) => {
+    const openingRecords = new Set();
+    const handleDetails = async (recordId, event) => {
         if (!recordId) return;
-        if (event) event.preventDefault();
-        if (typeof showRecordDetails === 'function') {
+        event.preventDefault();
+        if (getBulkDeleteModeState()) {
+            toggleRecordSelection(recordId);
+            return;
+        }
+        if (recordId === 'demo-onboarding-record') {
             showRecordDetails(recordId);
+            return;
+        }
+        if (openingRecords.has(recordId)) return;
+        openingRecords.add(recordId);
+        const title = event.target.closest('.practice-record-title');
+        title?.setAttribute('aria-busy', 'true');
+        let replayWindow = null;
+        try {
+            // Keep the tab tied to the click because Safari can block it after the fetch.
+            try {
+                const opened = window.open('about:blank', '_blank');
+                if (opened && opened !== window) replayWindow = opened;
+            } catch (_) {
+                // openExam handles blocked popups.
+            }
+            const partIds = title?.dataset.publishedSuiteRecords;
+            const getRecord = id => window.AppData.practice.get(id, { projection: 'full' });
+            let record;
+            if (partIds) {
+                const suiteEntries = await Promise.all(JSON.parse(partIds).map(getRecord));
+                if (suiteEntries.some(entry => !entry)) throw new Error('套题篇目记录不完整，请刷新练习记录');
+                record = { title: title.textContent.trim(), suiteEntries };
+            } else {
+                record = await getRecord(recordId);
+            }
+            if (!record) throw new Error('无法加载完整练习记录');
+            await window.app.openPracticeRecordReplay(record, { reuseWindow: replayWindow });
+        } catch (error) {
+            if (replayWindow && !replayWindow.closed) replayWindow.close();
+            showMessage(`无法回放该记录：${error.message || '未知错误'}`, 'error');
+        } finally {
+            openingRecords.delete(recordId);
+            title?.removeAttribute('aria-busy');
         }
     };
 
@@ -2078,10 +2116,37 @@ function updatePracticeView(recordsSnapshot = [], examIndexSnapshot = []) {
     });
 
     const recordsForInsights = recordsToShow.slice();
+    let groupedHistory = recordsToShow;
+    if (!getBulkDeleteModeState() && window.groupPublishedExamHistory) {
+        const account = window.IELTS_ACCOUNT?.id;
+        const key = JSON.stringify([account, records.map(record => record.id).sort()]);
+        const previous = window.__publishedExamHistoryState;
+        if (account && records.length && (previous?.key !== key || (!previous.pending && Date.now() - previous.fetchedAt > 30000))) {
+            const loading = {key, pending: true, groups: previous?.account === account ? previous.groups : [], account};
+            window.__publishedExamHistoryState = loading;
+            fetch('/api/exams/history-groups', {headers: {'X-IELTS-User': account}, cache: 'no-store'})
+                .then(response => {
+                    if (!response.ok) throw new Error('无法加载考试记录分组');
+                    return response.json();
+                })
+                .then(data => {
+                    if (window.__publishedExamHistoryState !== loading || window.IELTS_ACCOUNT?.id !== account) return;
+                    loading.groups = data.groups || [];
+                    loading.fetchedAt = Date.now();
+                    loading.pending = false;
+                    updatePracticeView(recordsSnapshot, examIndex);
+                }).catch(() => {
+                    loading.pending = false;
+                    loading.fetchedAt = Date.now();
+                });
+        }
+        const live = window.__publishedExamHistoryState;
+        if (account && live?.account === account) groupedHistory = window.groupPublishedExamHistory(recordsToShow, live.groups);
+    }
 
     const historyQuery = String(window.__practiceHistoryQuery || '').trim().toLowerCase();
     if (historyQuery) {
-        recordsToShow = recordsToShow.filter((record) => {
+        groupedHistory = groupedHistory.filter((record) => {
             if (!record) {
                 return false;
             }
@@ -2092,7 +2157,8 @@ function updatePracticeView(recordsSnapshot = [], examIndexSnapshot = []) {
                 record.frequency,
                 record.metadata && record.metadata.examTitle,
                 record.metadata && record.metadata.category,
-                record.date
+                record.date,
+                ...(record.publishedSuiteRecords ? record.suiteEntrySummaries.map(part => part.title || part.examId) : [])
             ];
             return fields.some((field) => String(field || '').toLowerCase().includes(historyQuery));
         });
@@ -2108,7 +2174,7 @@ function updatePracticeView(recordsSnapshot = [], examIndexSnapshot = []) {
     const renderResult = typeof renderer.renderView === 'function'
         ? renderer.renderView({
             container: historyContainer,
-            records: recordsToShow,
+            records: groupedHistory,
             bulkDeleteMode: getBulkDeleteModeState(),
             selectedRecords: getSelectedRecordsState(),
             scrollerOptions: { itemHeight: 100, containerHeight: 650 },
@@ -2423,7 +2489,7 @@ function ensurePracticeSessionSyncListener() {
 // Phase 3: 练习统计计算 - 保留在 main.js（数据处理逻辑，暂不迁移）
 function computePracticeSummaryFallback(records) {
     const normalized = Array.isArray(records) ? records : [];
-    const totalPracticed = normalized.length;
+    const totalPracticed = normalized.reduce((total, record) => total + (window.countPracticePassages?.(record) || 1), 0);
     let totalScore = 0;
     let totalDuration = 0;
     const dateStrings = [];
@@ -2471,7 +2537,7 @@ function computePracticeSummaryFallback(records) {
 
     return {
         totalPracticed,
-        averageScore: totalPracticed > 0 ? totalScore / totalPracticed : 0,
+        averageScore: normalized.length > 0 ? totalScore / normalized.length : 0,
         totalStudyMinutes: totalDuration / 60,
         streak
     };

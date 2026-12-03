@@ -191,12 +191,14 @@
         if (window !== window.top) return;
         if (document.getElementById('submit-btn') || document.documentElement.dataset.listeningWrapper === 'true') return;
         const bar = document.createElement('div');
-        bar.style.cssText = 'position:fixed;right:16px;bottom:12px;z-index:99999;background:#fff;color:#245940;border:1px solid #cbd8cf;border-radius:10px;padding:8px 12px;font:12px system-ui;box-shadow:0 2px 15px #0001';
+        bar.style.cssText = 'position:fixed;right:16px;bottom:12px;z-index:99999;display:flex;align-items:center;gap:12px;background:rgba(255,255,255,.58);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);color:#183d32;border:1px solid rgba(255,255,255,.8);border-radius:999px;padding:9px 15px;font:12px system-ui;box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 8px 30px rgba(18,46,43,.14)';
         const label = document.createElement('span');
-        label.textContent = account.name + ' · 云端保存 ';
+        const cohort = account.grade === 'English Dept.' ? 'English Dept.' :
+            (/^G\d+$/.test(account.grade || '') && account.class_name ? account.grade + '-' + account.class_name : (account.grade || ''));
+        label.textContent = account.name + (cohort ? ' - ' + cohort : '');
         const button = document.createElement('button');
         button.textContent = '退出登录';
-        button.style.cssText = 'border:0;background:transparent;color:#245940;cursor:pointer;text-decoration:underline';
+        button.style.cssText = 'border:0;border-left:1px solid rgba(24,61,50,.2);padding:0 0 0 12px;background:transparent;color:#183d32;cursor:pointer;font:inherit';
         button.onclick = async () => {
             button.disabled = true;
             try {

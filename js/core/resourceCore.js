@@ -6,7 +6,7 @@
     const PATH_FALLBACK_ORDER = ['map', 'fallback', 'raw', 'relative-up', 'relative-design'];
     const RAW_DEFAULT_PATH_MAP = {
         reading: {
-            root: '睡着过项目组/2. 所有文章(11.20)[192篇]/',
+            root: 'ReadingPractice/',
             exceptions: {}
         },
         listening: {

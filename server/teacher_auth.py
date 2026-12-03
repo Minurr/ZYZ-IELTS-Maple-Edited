@@ -1,4 +1,4 @@
-import os
+import json
 from flask import g, jsonify, request, send_from_directory
 from werkzeug.security import check_password_hash
 
@@ -6,6 +6,7 @@ from werkzeug.security import check_password_hash
 def install_teacher_auth(app, db, user, is_admin, limited, directory):
     with db() as con:
         con.executescript("""
+            CREATE TABLE IF NOT EXISTS teacher_authorizers(account_id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS teacher_grants(user_id TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS teacher_audit(
                 id INTEGER PRIMARY KEY, stamp TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -13,13 +14,12 @@ def install_teacher_auth(app, db, user, is_admin, limited, directory):
                 target TEXT NOT NULL, status INTEGER);
         """)
 
-    allowed_ids = {value.strip() for value in os.environ.get('IELTS_TEACHER_AUTH_IDS', '').split(',') if value.strip()}
-
     def permitted():
         current = user()
         if not current:
             return False
-        return current['id'] in allowed_ids
+        with db() as con:
+            return bool(con.execute('SELECT 1 FROM teacher_authorizers WHERE account_id=?',(current['id'],)).fetchone())
 
     def can_teach():
         if is_admin():
@@ -47,8 +47,8 @@ def install_teacher_auth(app, db, user, is_admin, limited, directory):
                     WHERE p.grade='English Dept.' AND p.school='sample_school'
                     AND u.id NOT IN (SELECT user_id FROM teacher_grants)
                     AND u.id NOT IN (SELECT user_id FROM admin_grants)
-                    ORDER BY u.name_key""").fetchall()
-            return jsonify(users=[dict(row) for row in rows if row["id"] not in allowed_ids])
+                    AND u.id NOT IN (SELECT account_id FROM teacher_authorizers) ORDER BY u.name_key""").fetchall()
+            return jsonify(users=[dict(row) for row in rows])
         body=request.get_json()
         ids=body.get('ids')
         password=body.get('password')
@@ -75,11 +75,12 @@ def install_teacher_auth(app, db, user, is_admin, limited, directory):
             g.audit_target=', '.join(row['name'] for row in rows)
         return jsonify(ok=True)
 
-    actions={'/api/admin/exams':'发布考试','/api/admin/exams/cancel':'撤回考试','/api/admin/exams/delete':'删除考试',
+    actions={'/api/admin/writing/return':'退回作文', '/api/admin/exams':'发布考试','/api/admin/exams/cancel':'撤回考试','/api/admin/exams/delete':'删除考试',
              '/api/admin/writing':'发布写作','/api/admin/writing/cancel':'撤回写作','/api/admin/writing/delete':'删除写作',
-             '/api/admin/writing/feedback':'批改作文','/api/admin/feedback/delete':'删除反馈',
+             '/api/admin/writing/rating':'作业评级','/api/admin/writing/feedback':'批改作文','/api/admin/feedback/delete':'删除反馈',
+             '/api/admin/feedback/resolve':'标记反馈已修复',
              '/api/admin/teacher-auth':'批量授予教师权限','/api/usage/username-reminders':'发送用户名提醒',
-             '/api/admin/accounts':'编辑账号'}
+             '/api/admin/accounts':'编辑账号','/api/usage/teacher-classes':'编辑教师负责班级'}
 
     @app.before_request
     def audit_start():
@@ -94,7 +95,9 @@ def install_teacher_auth(app, db, user, is_admin, limited, directory):
             action='删除账号'
         if request.path.endswith('/writing/feedback'):
             action='发布作文批改' if body.get('published') else '保存批改草稿'
-        target=body.get('id') or body.get('title') or body.get('ids') or body.get('userIds') or ''
+        if request.path.endswith('/feedback/resolve'):
+            action='标记反馈已修复' if body.get('resolved') else '取消反馈已修复'
+        target=body.get('id') or body.get('title') or body.get('ids') or body.get('userIds') or body.get('userId') or ''
         with db() as con:
             g.audit_id=con.execute('INSERT INTO teacher_audit(actor,name,action,target) VALUES(?,?,?,?)',
                 (actor['id'],actor['name'],action,str(target)[:16000])).lastrowid

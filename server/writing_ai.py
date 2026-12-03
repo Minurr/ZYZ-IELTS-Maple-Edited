@@ -53,23 +53,27 @@ Do not report any of the following:
 
 For every error return one object:
 {"quote": "...", "kind": "replace" | "delete" | "comment", "replacement": "...",
- "note": "...", "confidence": 0.0-1.0}
+ "contextBefore": "...", "contextAfter": "...", "note": "...", "confidence": 0.0-1.0}
 
 Rules for each field:
-- "quote": copied character for character from the essay, including original spelling and
-  punctuation. Keep it to the smallest span that must change, usually 2-12 words, and
-  include the words before or after when needed to make the span unique. Never use "...",
-  never paraphrase.
+- "quote": copy ONLY the characters that must be changed or deleted, often ONE word.
+  Do not include unchanged words merely to identify the location. Never quote a whole
+  sentence to correct one word. Copy the spelling and punctuation exactly; never use "...".
+- "contextBefore" and "contextAfter": optional, exact nearby words from the essay to
+  identify which occurrence of a repeated quote is wrong. They are location hints only:
+  NEVER include them in "quote" or "replacement".
 - "kind": "replace" when swapping exactly the quoted text fixes it. "delete" when the
-  quoted words must be removed. "comment" only when the fix needs a word that cannot be
-  expressed by replacing the quote alone.
-- "replacement": the corrected text for "replace", empty for "delete"/"comment". It must
-  keep the same meaning, tense and voice, and must fit the surrounding sentence exactly.
+  quoted words must be removed. For a missing word, quote the nearest existing word and
+  replace it with that word plus the insertion. Use "comment" only if no exact edit works.
+- "replacement": ONLY the corrected text for the quoted span, empty for "delete"/"comment".
+  Preserve every unchanged word OUTSIDE the quote. It must fit the surrounding sentence.
+  Example: "The results is clear" -> quote "is", replacement "are" (not a whole sentence).
+  Example: "This is problem" -> quote "problem", replacement "a problem".
 - "note": one short Chinese sentence naming the rule, e.g. "主谓一致：主语是复数，动词不加 s。"
 - "confidence": your real probability that this is an error an examiner would mark, 0.0-1.0.
 
-If a quoted phrase appears in several places, choose the occurrence that is actually wrong
-and add one extra word of context if that disambiguates it.
+Return a separate object for each local error. If the same quote appears more than once,
+use contextBefore/contextAfter to identify the intended occurrence.
 
 Return ONLY a JSON array, no markdown fence, no commentary. Return [] when there is no
 clear error. Prefer 4-15 high value marks over a long noisy list.
@@ -88,6 +92,8 @@ Reject a candidate when:
 - it is a style or vocabulary preference rather than an error;
 - the replacement is ungrammatical, changes the meaning, or does not fit the sentence;
 - the note or the replacement targets a different span than the quote.
+- the quote/replacement rewrites a whole sentence when only a word or short phrase changes;
+  unchanged context must stay outside the replacement.
 
 Return ONLY JSON: {"reject": [numbers of rejected candidates]}
 Use an empty list when every candidate is valid. No commentary.
@@ -204,15 +210,23 @@ def _fold_map(text):
     return ''.join(chars), spots
 
 
-def _locate(text, quote, cursor, taken):
+def _locate(text, quote, cursor, taken, before='', after=''):
     """Return (from, to) for a quoted fragment, preferring forward matches."""
     quote = str(quote or '').strip().strip('"').strip("'").strip()
-    if len(quote) < 2:
+    if not quote:
         return None
+    def valid(start, end):
+        if quote[0].isalnum() and start and text[start - 1].isalnum():
+            return False
+        if quote[-1].isalnum() and end < len(text) and text[end].isalnum():
+            return False
+        return (not before or text[:start].rstrip().endswith(before.strip())) and (
+            not after or text[end:].lstrip().startswith(after.strip()))
     matches = []
     at = text.find(quote)
     while at >= 0 and len(matches) < 40:
-        matches.append((at, at + len(quote)))
+        if valid(at, at + len(quote)):
+            matches.append((at, at + len(quote)))
         at = text.find(quote, at + 1)
     if not matches:
         folded, spots = _fold_map(text)
@@ -228,7 +242,7 @@ def _locate(text, quote, cursor, taken):
                 end -= 1
             while start < end and text[start].isspace():
                 start += 1
-            if end > start:
+            if end > start and valid(start, end):
                 matches.append((start, end))
             at = folded.find(target, at + 1)
     if not matches:
@@ -237,6 +251,37 @@ def _locate(text, quote, cursor, taken):
     pool = free or matches
     ahead = [spot for spot in pool if spot[0] >= cursor]
     return (ahead or pool)[0]
+
+
+def _tighten(quote, replacement):
+    """Remove unchanged whole tokens from a model's overlong replacement."""
+    tokens = lambda value: re.findall(r"\w+(?:['\u2019]\w+)*|\s+|[^\w\s]", value)
+    old, new = tokens(quote), tokens(replacement)
+    left = 0
+    while left < min(len(old), len(new)) and old[left] == new[left]:
+        left += 1
+    right = 0
+    while right < min(len(old) - left, len(new) - left) and old[-right - 1] == new[-right - 1]:
+        right += 1
+    old_end = len(old) - right
+    new_end = len(new) - right
+    if not ''.join(old[left:old_end]).strip():
+        while old_end < len(old) and new_end < len(new):
+            anchor = old[old_end]
+            old_end += 1
+            new_end += 1
+            if any(char.isalnum() for char in anchor):
+                break
+        if not ''.join(old[left:old_end]).strip():
+            while left > 0:
+                left -= 1
+                if any(char.isalnum() for char in old[left]):
+                    break
+    changed_old = ''.join(old[left:old_end]).strip()
+    changed_new = ''.join(new[left:new_end]).strip()
+    if not changed_old:
+        return quote, replacement, '', ''
+    return changed_old, changed_new, ''.join(old[:left]), ''.join(old[old_end:])
 
 
 def _confidence(item):
@@ -255,8 +300,9 @@ def _verify(source, candidates):
         return []
     listing = []
     for index, item in enumerate(candidates, start=1):
-        listing.append('%d. quote=%r | kind=%s | replacement=%r | note=%s' % (
-            index, item['quote'], item['kind'], item['replacement'], item['note']))
+        listing.append('%d. quote=%r | kind=%s | replacement=%r | before=%r | after=%r | note=%s' % (
+            index, item['quote'], item['kind'], item['replacement'],
+            item['contextBefore'], item['contextAfter'], item['note']))
     message = '%s\n\nEssay:\n%s\n\nCandidates:\n%s' % (
         VERIFY_PROMPT, source, '\n'.join(listing))
     try:
@@ -302,7 +348,7 @@ def grammar_marks(text):
         if not isinstance(item, dict):
             continue
         quote = str(item.get('quote') or '').strip()
-        if len(quote) < 2 or len(quote) > 200:
+        if not quote or len(quote) > 200:
             continue
         kind = str(item.get('kind') or 'replace').strip().lower()
         if kind not in ('replace', 'delete', 'comment'):
@@ -315,10 +361,22 @@ def grammar_marks(text):
             kind = 'comment'
         if kind == 'replace' and replacement == quote:
             continue
+        before = str(item.get('contextBefore') or '').strip()[-80:]
+        after = str(item.get('contextAfter') or '').strip()[:80]
+        if kind == 'replace':
+            quote, replacement, prefix, suffix = _tighten(quote, replacement)
+            before = (before + ' ' + prefix).strip()[-80:] if prefix else before
+            after = (suffix + ' ' + after).strip()[:80] if suffix else after
+            if not replacement:
+                kind = 'delete'
+            if len(quote.split()) > 8:
+                continue
         candidates.append(dict(
             quote=quote,
             kind=kind,
             replacement=replacement if kind == 'replace' else '',
+            contextBefore=before,
+            contextAfter=after,
             note=re.sub(r'\s+', ' ', str(item.get('note') or '')).strip()[:300],
             confidence=confidence,
         ))
@@ -330,7 +388,8 @@ def grammar_marks(text):
     marks = []
     cursor = 0
     for item in sorted(confirmed, key=lambda entry: -entry['confidence']):
-        located = _locate(source, item['quote'], cursor, marks)
+        located = _locate(source, item['quote'], cursor, marks,
+                          item['contextBefore'], item['contextAfter'])
         if not located:
             continue
         start, end = located

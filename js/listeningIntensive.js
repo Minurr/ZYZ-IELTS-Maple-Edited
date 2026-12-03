@@ -1,43 +1,6 @@
 (function (g) {
  'use strict';
 
-    function paintSavedNotes(root, notes) {
-        if (!root) return;
-        // Paint ranges without rewriting text nodes: selections and vocabulary anchors stay intact.
-        if (!window.CSS?.highlights || !window.Highlight) return;
-        const registry = window.__ieltsNoteRanges ||= new Map();
-        const ranges = [];
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        const nodes = []; let content = '';
-        while (walker.nextNode()) {
-            const node = walker.currentNode;
-            if (node.parentElement.closest('button,textarea,script,style')) continue;
-            nodes.push({ node, offset: content.length }); content += node.nodeValue;
-        }
-        for (const quote of new Set((notes || []).map(n => n.quote).filter(Boolean))) {
-            let at = content.indexOf(quote);
-            while (at >= 0) {
-                const end = at + quote.length;
-                const first = nodes.find(n => n.offset + n.node.length > at);
-                const last = nodes.find(n => n.offset < end && n.offset + n.node.length >= end);
-                if (first && last) {
-                    const range = document.createRange();
-                    range.setStart(first.node, at - first.offset); range.setEnd(last.node, end - last.offset);
-                    ranges.push(range);
-                }
-                at = content.indexOf(quote, end);
-            }
-        }
-        registry.set(root, ranges);
-        for (const element of registry.keys()) if (!element.isConnected) registry.delete(element);
-        CSS.highlights.set('ielts-saved-notes', new Highlight(...[...registry.values()].flat()));
-        if (!document.getElementById('ielts-note-highlight-style')) {
-            const style = document.createElement('style'); style.id = 'ielts-note-highlight-style';
-            style.textContent = '::highlight(ielts-saved-notes){background-color:#dbeafe;color:#174b86}';
-        document.head.append(style);
-        }
-    }
-
  let dictionaryPending;
     const RATES = [0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.5, 1.75, 2];
     const SEEK_MAX = 1000;
@@ -106,7 +69,7 @@
     }
 
     function clock(value) {
-        const text = String(value ?? '').trim();
+        const text = String(value ?? '').trim().replace(/,(\d{1,3})$/, '.$1');
         if (!text) return null;
         if (/^\d+(?:\.\d+)?$/.test(text)) {
             const n = Number(text);
@@ -135,11 +98,20 @@
         return clean.split(/(?<=[.!?])\s+(?=[A-Z\u201c"(])/).map((s) => s.trim()).filter(Boolean);
     }
 
-    function pushCue(list, text, start, end) {
+    function pushCue(list, text, start, end, zh) {
         const clean = String(text || '').replace(/\s+/g, ' ').trim();
         if (!clean) return;
         if (start != null && end != null && end < start) end = null;
-        list.push({ text: clean, start, end });
+        list.push({ text: clean, start, end, zh: String(zh || '').replace(/\s+/g, ' ').trim() });
+    }
+
+    function cueParts(html) {
+        const parsed = new DOMParser().parseFromString(String(html), 'text/html');
+        const small = parsed.querySelector('small');
+        const zh = small ? small.textContent.replace(/\s+/g, ' ').trim() : '';
+        if (small) small.remove();
+        parsed.querySelectorAll('br').forEach((node) => node.replaceWith(' '));
+        return { en: parsed.body.textContent.replace(/\s+/g, ' ').trim(), zh };
     }
 
     function endsSentence(text) {
@@ -152,12 +124,14 @@
             let text = list[i].text;
             let start = list[i].start;
             let end = list[i].end;
+            let zh = list[i].zh || '';
             while (!endsSentence(text) && i + 1 < list.length) {
                 i += 1;
                 text += ' ' + list[i].text;
+                if (list[i].zh) zh = zh ? zh + '\n' + list[i].zh : list[i].zh;
                 if (list[i].end != null) end = list[i].end;
             }
-            out.push({ text, start, end });
+            out.push({ text, start, end, zh });
         }
         return out;
     }
@@ -165,13 +139,16 @@
     function segmentsFrom(d) {
         const list = [];
         for (const s of d.scripts) {
-            const m = /(?:(?:transcriptLines|rawTranscript|transcriptBlocks)\s*:|(?:TRANSCRIPT_PARAGRAPHS|TRANS_RAW|FULL_TRANSCRIPT)\s*=)\s*\[/i.exec(s.textContent);
+            const m = /(?:["']?(?:transcriptLines|rawTranscript|transcriptBlocks)["']?\s*:|(?:TRANSCRIPT_PARAGRAPHS|TRANS_RAW|FULL_TRANSCRIPT)\s*=)\s*\[/i.exec(s.textContent);
             if (!m) continue;
             const rows = literalArray(s.textContent, m.index + m[0].length - 1);
             if (!rows?.length || !rows.every((x) => typeof x === 'string' || (Array.isArray(x) && typeof x[2] === 'string'))) continue;
             rows.forEach((row) => {
                 if (typeof row === 'string') textOf(row).forEach((block) => pushCue(list, block, null, null));
-                else pushCue(list, textOf(row[2]).join(' '), clock(row[0]), clock(row[1]));
+                else {
+                    const parts = cueParts(row[2]);
+                    pushCue(list, parts.en, clock(row[0]), clock(row[1]), parts.zh);
+                }
             });
             if (list.length) return mergeCues(list);
         }
@@ -268,8 +245,30 @@
                     .then((response) => response.ok ? response.json() : Promise.reject(Error('原文加载失败')))
                     .then((data) => data.segments || [])
                 : Promise.resolve(segments);
-            return source.then((available) => {
-                render(root, { title: options.title || doc.title || '精听', segments: available, audio: audioUrl(doc, pageUrl) });
+            return source.then(async available => {
+                let aligned = false;
+                let indexedAudio = null;
+                try {
+                    const url = new URL(pageUrl);
+                    url.pathname += '.words-v1.json';
+                    const response = await fetch(url, {credentials: 'same-origin', cache: 'no-store'});
+                    if (response.ok) {
+                        const {rows, generated, indexedAudio: mediaPath} = await response.json();
+                        if (/^\/assets\/generated\/listening-audio\/[a-f0-9]{64}\.m4a$/.test(mediaPath || '')) indexedAudio = mediaPath;
+                        if (generated && !available.length) available = rows.map(row => ({text: row.text, zh: row.zh || ''}));
+                        if (rows.length === available.length && rows.every((r, i) => r.text === available[i].text)) {
+                            const hasWordTimes = rows.some(row => row.words?.length);
+                            available = available.map((seg, i) => {
+                                const words = rows[i].words;
+                                const zh = seg.zh || rows[i].zh || '';
+                                if (!words?.length) return hasWordTimes ? {...seg, zh, start: null, end: null} : {...seg, zh};
+                                aligned = true;
+                                return {...seg, zh, words, start: words[0][2], end: words[words.length - 1][3]};
+                            });
+                        }
+                    }
+                } catch (_) { /* The original transcript is available offline. */ }
+                render(root, {doc, pageUrl, title: options.title || doc.title || '精听', segments: available, audio: audioUrl(doc, pageUrl), indexedAudio, aligned});
                 status.remove();
             });
         }).catch(() => { status.textContent = '精听页面加载失败，请返回题库后重试。'; });
@@ -281,21 +280,21 @@
             'body{margin:0;background:#fff;color:#242424}',
             '#listening-studio{font:15px/1.5 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}',
             '#listening-studio *{box-sizing:border-box}',
-            '#listening-studio button,#listening-studio select{font:inherit}',
-            '#listening-studio button{border:1px solid #d5ded8;background:#f6f9f7;color:#285e45;border-radius:6px;padding:6px 12px;min-height:36px;cursor:pointer}',
-            '#listening-studio button:hover:not(:disabled){background:#e7f0ea}',
-            '#listening-studio button:disabled{opacity:.4;cursor:default}',
-            '#listening-studio select{border:1px solid #d5ded8;background:#fff;color:#285e45;border-radius:6px;padding:6px 8px;min-height:36px}',
-            '#listening-studio .li-play{background:#285e45;color:#fff;border-color:#285e45;min-width:72px}',
-            '#listening-studio .li-play:hover:not(:disabled){background:#1f4a36}',
-            '#listening-studio :focus-visible{outline:2px solid #285e45;outline-offset:2px}',
+            '#listening-studio button:not(:where([data-book] *, [data-book-open])),#listening-studio select{font:inherit}',
+            '#listening-studio button:not(:where([data-book] *, [data-book-open])){border:1px solid #dbdbdb;background:#f8f8f8;color:#4b4b4b;border-radius:6px;padding:6px 12px;min-height:36px;cursor:pointer}',
+            '#listening-studio button:not(:where([data-book] *, [data-book-open])):hover:not(:disabled){background:#ededed}',
+            '#listening-studio button:not(:where([data-book] *, [data-book-open])):disabled{opacity:.4;cursor:default}',
+            '#listening-studio select{border:1px solid #dbdbdb;background:#fff;color:#4b4b4b;border-radius:6px;padding:6px 8px;min-height:36px}',
+            '#listening-studio .li-play{background:#4b4b4b;color:#fff;border-color:#4b4b4b;min-width:72px}',
+            '#listening-studio .li-play:hover:not(:disabled){background:#3b3b3b}',
+            '#listening-studio :focus-visible{outline:2px solid #4b4b4b;outline-offset:2px}',
             '.li-top,.li-script,.li-dock-inner{max-width:820px;margin-left:auto;margin-right:auto}',
             '.li-top{position:sticky;top:0;z-index:5;display:flex;gap:12px;align-items:center;padding:14px 24px;background:#fff;border-bottom:1px solid #e2e8f0}',
             '.li-back{flex:none;padding:5px 10px;font-size:13px;font-weight:600;color:#334155;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none}',
             '.li-top h1{flex:1;margin:0;font-size:16px;font-weight:500;line-height:1.35}',
             '.li-script{padding:8px 24px 128px}',
             '.li-sentence{padding:22px 0;border-bottom:1px solid #ececec;scroll-margin:72px 0 140px}',
-            '.li-sentence.is-current{background:#f4f8f5;margin:0 -12px;padding-left:12px;padding-right:12px}',
+            '.li-sentence.is-current{background:#f6f6f6;margin:0 -12px;padding-left:12px;padding-right:12px}',
             '.li-sentence.is-cue{cursor:pointer}',
             '.li-en{margin:0;font-family:Georgia,"Times New Roman","Songti SC",serif;font-size:18px;line-height:1.8;color:#242424}',
             '.li-en mark.listening-vocab-word{background:#fff1a8;color:inherit;border-radius:2px;padding:0 1px}',
@@ -305,74 +304,98 @@
             '.li-dock{position:fixed;left:0;right:0;bottom:0;z-index:20;background:#fff;border-top:1px solid #e2e8f0;padding:10px 16px calc(12px + env(safe-area-inset-bottom))}',
             '.li-dock-inner{display:flex;flex-direction:column;gap:8px}',
             '.li-seek{position:relative;height:28px;display:flex;align-items:center}',
-            '.li-seek input{position:relative;z-index:1;width:100%;accent-color:#285e45}',
+            '.li-seek input{position:relative;z-index:1;width:100%;accent-color:#4b4b4b}',
             '.li-region,.li-mark,.li-ticks{position:absolute;pointer-events:none}',
             '.li-ticks{z-index:0;left:0;right:0;top:12px;height:4px}',
-            '.li-ticks i{position:absolute;top:0;width:2px;height:4px;background:#9bb5a6}',
-            '.li-region{z-index:0;top:12px;height:4px;border-radius:4px;background:rgba(40,94,69,.35)}',
-            '.li-mark{z-index:2;top:6px;width:3px;height:16px;border-radius:2px;background:#285e45}',
+            '.li-ticks i{position:absolute;top:0;width:2px;height:4px;background:#acacac}',
+            '.li-region{z-index:0;top:12px;height:4px;border-radius:4px;background:rgba(65,65,65,.35)}',
+            '.li-mark{z-index:2;top:6px;width:3px;height:16px;border-radius:2px;background:#4b4b4b}',
             '.li-mark.is-b{background:#b8633a}',
             '.li-transport{display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
-            '.li-time,.li-note{font-variant-numeric:tabular-nums;color:#3d4a42}',
+            '.li-time,.li-note{font-variant-numeric:tabular-nums;color:#454545}',
             '.li-note{font-size:13px}',
-            '.li-dict{position:fixed;z-index:30;width:min(340px,calc(100vw - 16px));max-height:42vh;overflow:auto;background:#fff;border:1px solid #d9e3dc;border-radius:14px;box-shadow:0 16px 40px rgba(28,43,36,.16);padding:12px 14px}',
+            '.li-dict{position:fixed;z-index:30;width:min(340px,calc(100vw - 16px));max-height:42vh;overflow:auto;background:#fff;border:1px solid #dfdfdf;border-radius:14px;box-shadow:0 16px 40px rgba(35,35,35,.16);padding:12px 14px}',
             '.li-dict header{display:flex;gap:8px;align-items:center}',
-            '.li-dict header strong{flex:1;font-size:18px}',
+            '.li-dict header strong{flex:1;font-size:18px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-width:0;white-space:normal;overflow-wrap:anywhere}',
             '.li-dict header button{padding:4px 8px}',
-            '.li-dict-meta{color:#285e45;font-size:13px;margin-top:4px}',
+            '.li-dict-meta{color:#4b4b4b;font-size:13px;margin-top:4px}',
             '.li-dict p{margin:6px 0 0;white-space:pre-wrap}',
-            '.li-dict .is-en{color:#4e584f}',
-            '.li-sentence{position:relative}.li-sync{position:absolute;right:4px;top:12px;font-size:12px!important;min-height:27px!important;padding:3px 7px!important;opacity:.7}.li-sync:hover{opacity:1}.li-sync-hint{font-size:12px;color:#617166}',
-            '.li-dict-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.li-note-form[hidden]{display:none!important}.li-note-form{display:grid;gap:8px;margin-top:10px}.li-note-form textarea{width:100%;box-sizing:border-box;min-height:72px;resize:vertical;border:1px solid #d7ddd7;border-radius:8px;padding:8px;font:inherit}.li-note-form button{justify-self:end;width:auto}.li-note-list:empty{display:none}.li-note-list{display:grid;gap:8px;margin-top:10px}.li-note-list p{margin:4px 0 0}.li-book{position:fixed;inset:0;z-index:40;background:#1118;display:grid;place-items:center;padding:16px}.li-book[hidden]{display:none}.li-book-panel{width:min(620px,100%);max-height:85dvh;overflow:auto;background:#fff;border-radius:12px;padding:20px;box-shadow:0 20px 60px #0003}.li-book-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.li-book-head h2{margin:0;font-size:20px}.li-book-tools{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}.li-book-tools input{flex:1;min-width:140px;padding:8px;border:1px solid #ccd7ce;border-radius:6px}.li-book-list{display:grid;gap:8px}.li-book-item{border:1px solid #e1e8e2;border-radius:8px;padding:12px}.li-book-item strong{font-size:18px}.li-book-item p{margin:10px 0;color:#334155;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}.li-book-item{padding:16px}.li-book-item strong{color:#174b86}.li-book-item small{display:block;margin-top:10px}.li-book-item small{color:#748075}.li-book-item button{float:right}.li-book-status{color:#5b6b60;font-size:13px}',
-            '.li-book-definition{clear:both;margin-top:10px;padding:12px;border:1px solid #dfe7e1;background:#f9fbf9;border-radius:8px}.li-book-definition[hidden]{display:none}.li-book-definition section+section{border-top:1px solid #e1e8e2;margin-top:10px;padding-top:10px}.li-book-definition p{white-space:pre-wrap}',
+            '.li-dict .is-en{color:#545454}',
+            '.li-sentence{position:relative}.li-word-mode [data-word-start]{border-radius:4px}.li-word-mode [data-word-start]:hover{background:#e8f1fa}',
+            '.li-glass-layer{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:18px;background:rgba(18,28,42,.28)}',
+            '.li-glass-layer.is-guide{display:block;padding:0;background:transparent;pointer-events:none}',
+            '.li-glass-layer.is-guide .li-glass-card{pointer-events:auto}',
+            '.li-word-mode .is-word-hit{background:#dbeafe}',
+            '.li-glass-dialog,.li-glass-card{width:min(420px,100%);padding:22px 22px 18px;border-radius:24px;color:#1c2430;background:rgba(255,255,255,.62);border:1px solid rgba(255,255,255,.78);box-shadow:0 24px 60px rgba(15,23,42,.18), inset 0 1px 0 rgba(255,255,255,.9);backdrop-filter:blur(24px) saturate(170%);-webkit-backdrop-filter:blur(24px) saturate(170%)}',
+            '.li-glass-dialog h2,.li-glass-card strong{margin:0 0 8px;font-size:18px}',
+            '.li-glass-dialog p,.li-glass-card p{margin:0;color:#3d4a59;line-height:1.65}',
+            '.li-glass-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}',
+            '.li-glass-actions button{border:1px solid rgba(255,255,255,.7)!important;border-radius:999px!important;background:rgba(255,255,255,.45)!important;color:#1c2430!important;min-height:38px;padding:7px 16px;box-shadow:inset 0 1px 0 rgba(255,255,255,.85)}',
+            '.li-glass-actions button[data-guide-next],.li-glass-actions button[data-guide-start]{background:rgba(36,55,74,.88)!important;color:#fff!important}',
+            '.li-glass-ring{position:fixed;z-index:81;border-radius:12px;border:2px solid rgba(255,255,255,.92);box-shadow:0 0 0 9999px rgba(15,23,42,.42);pointer-events:none}',
+            '.li-glass-card{position:fixed;z-index:82;width:min(320px,calc(100vw - 24px))}',
+            '.li-dict-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.li-note-form[hidden]{display:none!important}.li-note-form{display:grid;gap:8px;margin-top:10px}.li-note-form textarea{width:100%;box-sizing:border-box;min-height:72px;resize:vertical;border:1px solid #dbdbdb;border-radius:8px;padding:8px;font:inherit}.li-note-form button{justify-self:end;width:auto}.li-note-list:empty{display:none}.li-note-list{display:grid;gap:8px;margin-top:10px}.li-note-list p{margin:4px 0 0}.li-book{position:fixed;inset:0;z-index:40;background:#1118;display:grid;place-items:center;padding:16px}.li-book[hidden]{display:none}.li-book-panel{width:min(620px,100%);max-height:85dvh;overflow:auto;background:#fff;border-radius:12px;padding:20px;box-shadow:0 20px 60px #0003}.li-book-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.li-book-head h2{margin:0;font-size:20px}.li-book-tools{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}.li-book-tools input{flex:1;min-width:140px;padding:8px;border:1px solid #d3d3d3;border-radius:6px}.li-book-list{display:grid;gap:8px}.li-book-item{border:1px solid #e5e5e5;border-radius:8px;padding:12px}.li-book-item strong{font-size:18px}.li-book-item p{margin:10px 0;color:#334155;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}.li-book-item{padding:16px}.li-book-item strong{color:#174b86}.li-book-item small{display:block;margin-top:10px}.li-book-item small{color:#7b7b7b}.li-book-item button{float:right}.li-book-status{color:#656565;font-size:13px}',
+            '.li-book-definition{clear:both;margin-top:10px;padding:12px;border:1px solid #e4e4e4;background:#fafafa;border-radius:8px}.li-book-definition[hidden]{display:none}.li-book-definition section+section{border-top:1px solid #e5e5e5;margin-top:10px;padding-top:10px}.li-book-definition p{white-space:pre-wrap}',
             '.li-dict[hidden],.li-mark[hidden],.li-region[hidden]{display:none!important}'
         ].join('');
         style.textContent += `
-          body{background:#fafaf8;color:#252a27}.li-top,.li-script,.li-dock-inner{max-width:1040px}
+          body{background:#fafaf8;color:#282828}.li-top,.li-script,.li-dock-inner{max-width:1040px}
           .li-top{max-width:none;padding:16px max(20px,calc((100vw - 992px)/2));gap:18px;background:#fafaf8f5;backdrop-filter:blur(12px)}
           .li-top h1{font-size:17px;font-weight:600}.li-back{background:none;border:0;padding:8px 0;white-space:nowrap}
           .li-view-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:20px 0 16px;border-bottom:1px solid #ddd}
-          .li-view-tools .li-hint{font-size:13px;color:#717872;margin-left:auto}
-          #listening-studio button,#listening-studio select{background:#fff;color:#313b34;border:1px solid #d7ddd7;border-radius:7px;min-height:40px;padding:8px 12px}
-          #listening-studio button[aria-pressed=true]{background:#e9efe8;border-color:#9aac9d;color:#213e2b}
-          #listening-studio .li-play{background:#293d30;color:white;min-width:84px}
+          .li-view-tools .li-hint{font-size:13px;color:#757575;margin-left:auto}
+          #listening-studio button:not(:where([data-book] *, [data-book-open])),#listening-studio select{background:#fff;color:#373737;border:1px solid #dbdbdb;border-radius:7px;min-height:40px;padding:8px 12px}
+          #listening-studio button:not(:where([data-book] *, [data-book-open]))[aria-pressed=true]{background:#e8f1fa;border-color:#9dbbd7;color:#174b86}
+          #listening-studio .li-play{background:#24374a;color:white;min-width:84px}
           .li-script{padding:0 24px calc(var(--li-dock-height,160px) + 40px)}
-          .li-sentence{display:grid;grid-template-columns:64px minmax(0,1fr);column-gap:18px;padding:22px 12px;border-bottom:1px solid #e8e9e3;scroll-margin:120px 0 calc(var(--li-dock-height,160px) + 20px)}
-          .li-sentence.is-current{margin:0;background:#eef2eb;border-radius:8px;padding:22px 12px}
+          .li-sentence{display:grid;grid-template-columns:64px minmax(0,1fr);column-gap:18px;padding:22px 12px;border-bottom:1px solid #e8e8e8;scroll-margin:120px 0 calc(var(--li-dock-height,160px) + 20px)}
+          .li-sentence.is-current{margin:0;background:#f4f7fb;border-radius:8px;padding:22px 12px}
           .li-sentence.is-cue{cursor:text}.li-en{font-size:21px;line-height:1.85;grid-column:2;overflow-wrap:anywhere}
-          .li-zh{grid-column:2;padding:0;border:0;margin:9px 0 0;color:#73796f;font-size:15px;line-height:1.9}
-          .li-line-control{grid-row:1/3;grid-column:1;align-self:start;text-align:center;color:#8b9189;font-size:12px;padding-top:8px}
-          #listening-studio button.li-line-play{padding:5px 6px;font-size:12px;min-height:32px;width:64px;background:transparent;border-color:transparent}
-          #listening-studio button.li-line-play:hover{background:#e0e9dd}.li-no-translation .li-zh{display:none}
+          .li-zh{grid-column:2;padding:0;border:0;margin:9px 0 0;color:#767676;font-size:15px;line-height:1.9}
+          .li-line-control{grid-row:1/3;grid-column:1;align-self:start;text-align:center;color:#8e8e8e;font-size:12px;padding-top:8px}
+          #listening-studio button:not(:where([data-book] *, [data-book-open])).li-line-play{padding:5px 6px;font-size:12px;min-height:32px;width:64px;background:transparent;border-color:transparent}
+          #listening-studio button:not(:where([data-book] *, [data-book-open])).li-line-play:hover{background:#e8f1fa}.li-no-translation .li-zh{display:none}
           .li-dock{padding:12px 20px calc(14px + env(safe-area-inset-bottom));box-shadow:0 -4px 20px #00000005;background:#fff}
           .li-transport{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.li-time{margin:0 6px;min-width:112px}.li-loop-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:13px}
-          .li-loop-tools span{color:#757e75}.li-loop-tools .li-note{margin-left:auto}.li-seek{height:22px}
-          .li-dict{box-shadow:0 8px 40px #0002;border:1px solid #d9dfd6;border-radius:10px;max-height:40dvh;overflow:auto;background:#fff;padding:18px}
+          .li-loop-tools span{color:#7a7a7a}.li-loop-tools .li-note{margin-left:auto}.li-seek{height:22px}
+          .li-dict{box-shadow:0 8px 40px #0002;border:1px solid #dcdcdc;border-radius:10px;max-height:40dvh;overflow:auto;background:#fff;padding:18px}
           #listening-studio .li-dict header{position:sticky;top:-18px;background:#fff;padding:8px 0}#listening-studio .li-dict-actions button,#listening-studio .li-note-form button{min-height:36px;padding:7px 12px}.li-empty{padding:30px 12px}
-          @media(max-width:650px){.li-top{padding:12px 16px;gap:12px}.li-top h1{font-size:15px}.li-script{padding-left:12px;padding-right:12px}.li-view-tools{padding:12px 4px;gap:6px}.li-view-tools .li-hint{width:100%;margin:0}.li-sentence,.li-sentence.is-current{grid-template-columns:44px minmax(0,1fr);gap:10px;padding:17px 4px}.li-en{font-size:19px}.li-zh{font-size:14px}#listening-studio button.li-line-play{width:44px;padding:4px 0;font-size:11px}.li-dock{padding:8px 12px calc(10px + env(safe-area-inset-bottom))}.li-transport{gap:6px}#listening-studio button,#listening-studio select{padding:7px 9px;min-height:38px}.li-time{font-size:12px;min-width:98px;margin:0}.li-loop-tools{gap:6px}.li-loop-tools>span:first-child{display:none}}
+          @media(max-width:650px){.li-top{padding:12px 16px;gap:12px}.li-top h1{font-size:15px}.li-script{padding-left:12px;padding-right:12px}.li-view-tools{padding:12px 4px;gap:6px}.li-view-tools .li-hint{width:100%;margin:0}.li-sentence,.li-sentence.is-current{grid-template-columns:44px minmax(0,1fr);gap:10px;padding:17px 4px}.li-en{font-size:19px}.li-zh{font-size:14px}#listening-studio button:not(:where([data-book] *, [data-book-open])).li-line-play{width:44px;padding:4px 0;font-size:11px}.li-dock{padding:8px 12px calc(10px + env(safe-area-inset-bottom))}.li-transport{gap:6px}#listening-studio button:not(:where([data-book] *, [data-book-open])),#listening-studio select{padding:7px 9px;min-height:38px}.li-time{font-size:12px;min-width:98px;margin:0}.li-loop-tools{gap:6px}.li-loop-tools>span:first-child{display:none}}
         `;
         const page = document.createElement('main');
         page.id = 'listening-studio';
+        root.classList.add('vocab-reader-overlay');
+        page.className = 'vocab-reader-container';
         page.innerHTML = [
-            '<header class="li-top"><a class="li-back" href="/">返回</a><h1></h1></header>',
-            '<div class="li-script"><div class="li-view-tools"><button type="button" data-translation aria-pressed="true">中文译文</button><button type="button" data-follow aria-pressed="true">跟随播放</button><button type="button" data-book-open>生词本</button><button type="button" data-current>回到当前句</button><button type="button" data-sync-reset hidden>重置对齐</button><span class="li-sync-hint">时间错位？播放到对应句时点“对齐”，可对齐两处。</span></div><div data-passages></div></div>',
+            '<header class="vocab-reader-header"><div class="vocab-reader-header__left"><a class="vocab-reader-back-btn" href="/">← 返回</a><h1 class="vocab-reader-title"></h1></div></header>',
+            '<div class="li-view-tools reader-controls" aria-label="精听设置"><span class="li-font reader-font-controls">字号 <button type="button" data-size="-1" aria-label="缩小字号">A−</button> <output>18</output> <button type="button" data-size="1" aria-label="放大字号">A＋</button></span><button type="button" data-translation aria-pressed="true">中文译文</button><button type="button" data-follow aria-pressed="true">跟随播放</button><button type="button" data-split aria-pressed="false">分屏题目</button><button type="button" data-history aria-pressed="false">展示作答</button><button type="button" data-current>回到当前句</button></div><div class="li-scroll vocab-reader-scroll-area"><article class="li-script vocab-reader-body"><h2 class="vocab-passage-title"></h2><div data-passages></div></article></div>',
             '<footer class="li-dock"><div class="li-dock-inner">',
             '<div class="li-seek"><i class="li-region" data-region hidden></i><i class="li-mark" data-mark-a hidden></i><i class="li-mark is-b" data-mark-b hidden></i><span class="li-ticks" data-ticks></span><input data-seek type="range" min="0" max="1000" value="0" aria-label="播放进度"></div>',
             '<div class="li-transport"><button type="button" class="li-play" data-play>播放</button><button type="button" data-back>−5s</button><button type="button" data-forward>+5s</button><span class="li-time" data-time>0:00 / 0:00</span><label>速度 <select data-rate aria-label="速度"></select></label></div><div class="li-loop-tools"><span>句子复听</span><button type="button" data-prev>上一句</button><button type="button" data-repeat>循环本句</button><button type="button" data-next>下一句</button><button type="button" data-a>设置 A</button><button type="button" data-b>设置 B</button><button type="button" data-clear hidden>取消循环</button><span class="li-note" data-note role="status"></span></div>',
             '</div></footer>',
             '<aside class="li-dict" data-dict hidden role="dialog" aria-label="词典"><header><strong></strong><button type="button" data-dict-close>关闭</button></header><div data-dict-body></div><div class="li-dict-actions"><button type="button" data-dict-save>收录到生词本</button><button type="button" data-dict-note>添加笔记</button></div><form class="li-note-form" data-dict-note-form hidden><textarea data-dict-note-input maxlength="500" placeholder="写下这一处的笔记"></textarea><button type="button" data-dict-note-save>保存笔记</button></form><div class="li-note-list" data-dict-notes></div></aside>',
-            '<div class="li-book" data-book hidden role="dialog" aria-modal="false" aria-label="听力生词与笔记"><div class="li-book-panel"><div class="li-book-head"><h2>听力生词本</h2><button type="button" data-book-close>关闭</button></div><div class="li-book-tools"><button type="button" data-book-scope>本题</button><input type="search" data-book-search placeholder="搜索单词或题目" aria-label="搜索生词"><span class="li-book-status" data-book-count></span></div><div class="li-book-list" data-book-list></div><h2 style="margin:18px 0 8px;font-size:18px">笔记</h2><div class="li-book-list" data-book-notes></div></div></div>'
+            '<button type="button" class="vocab-fab" data-book-open>生词本 <span class="vocab-fab-count" data-book-count>0</span></button><div class="vocab-modal" data-book hidden role="dialog" aria-modal="false" aria-label="听力生词与笔记"><div class="vocab-modal-content"><div class="vocab-modal-header"><div class="vocab-modal-title-wrap"><h3>生词与笔记</h3><div class="vocab-modal-tabs"><button type="button" class="v-tab-btn active" data-book-scope="current">本篇</button><button type="button" class="v-tab-btn" data-book-scope="all">全部听力</button></div></div><div class="vocab-modal-header-actions"><button type="button" class="vocab-modal-close" data-book-close aria-label="关闭">×</button></div></div><div class="vocab-modal-add-row"><input id="vocab-manual-input" placeholder="手动添加生词..." maxlength="50"><button type="button" id="vocab-manual-add-btn">收录</button></div><details class="li-book-search"><summary>搜索生词</summary><input type="search" data-book-search placeholder="搜索单词或题目" aria-label="搜索生词"><span class="li-book-status"></span></details><div class="vocab-list" data-book-list></div><div id="reader-note-list" data-book-notes></div><div class="vocab-modal-footer"><button type="button" class="v-action-btn v-export-btn" data-book-export>导出本篇 TXT</button><button type="button" class="v-action-btn v-clear-btn" data-book-clear>清空本篇生词</button></div></div></div>'
         ].join('');
-            style.textContent += '#listening-studio .li-book{background:transparent;pointer-events:none;place-items:start end;padding:80px 16px 16px}#listening-studio .li-book-panel{pointer-events:auto;width:min(410px,88vw);max-height:calc(100dvh - 100px);background:rgba(255,255,255,.94);box-shadow:0 8px 35px #17203326;border:1px solid #dce3ec}#listening-studio .li-note-card{border:0;border-bottom:1px solid #e2e8f0;border-radius:0;padding:18px 0}#listening-studio .li-note-card>strong{display:block;background:#eff6ff;padding:10px 12px;font:500 15px/1.6 system-ui;color:#245180}#listening-studio .li-note-card>button{float:none;margin:10px 8px 0 0}@media(min-width:1100px){#listening-studio:has(.li-book:not([hidden])) .li-script{box-sizing:border-box;width:calc(100% - 464px);margin-right:440px;margin-left:auto}}';
+            style.textContent += '#listening-studio{display:flex;flex-direction:column;height:100dvh;overflow:hidden}#listening-studio .vocab-reader-header,#listening-studio .reader-controls,#listening-studio .li-dock{flex:none}#listening-studio .li-scroll{flex:1;min-height:0;overflow:auto}#listening-studio .li-dock{position:static}#listening-studio .li-script{padding-bottom:32px}#listening-studio .li-workspace{display:flex;flex:1;min-height:0}#listening-studio .li-workspace>*{min-width:0;flex:1;overflow:auto}#listening-studio mark.li-saved-note{background:#dbeafe;color:#174b86}#listening-studio .reader-controls button{border:0;border-radius:0;background:transparent;color:#666;min-height:36px;box-shadow:none}#listening-studio .reader-controls button[aria-pressed=true]{background:#e8f1fa;color:#174b86}#listening-studio .vocab-fab{position:fixed;right:18px;bottom:calc(64px + env(safe-area-inset-bottom,0px));z-index:46;display:inline-flex;align-items:center;gap:8px}#listening-studio.reader-answer-open .li-script{max-width:none;width:auto;margin:0}#listening-studio .li-workspace>.li-scroll,#listening-studio #reader-answer-panel{flex:1 1 0;min-width:0;width:auto;max-width:none}::highlight(li-question-vocab){background-color:#fff1a8}::highlight(li-question-notes){background-color:#dbeafe;color:#174b86}';
         document.head.append(style);
         root.replaceChildren(page);
 
+        window.ListeningQuestionPanel?.attach(page, data);
         const audio = document.createElement('audio');
         audio.preload = 'metadata';
-        audio.src = data.audio;
+        audio.src = data.indexedAudio || data.audio;
         page.append(audio);
         page.querySelector('h1').textContent = data.title || '精听';
 
+        page.querySelector('.li-script h2').textContent = data.title || '精听原文';
+        const sizeOutput = page.querySelector('.li-font output');
+        page.querySelectorAll('[data-size]').forEach(button => {
+            button.onclick = () => {
+                const size = Math.max(14, Math.min(30, Number(sizeOutput.value) + Number(button.dataset.size)));
+                sizeOutput.value = String(size);
+                page.style.setProperty('--li-text-size', size + 'px');
+            };
+        });
         const passages = page.querySelector('[data-passages]');
         const dict = page.querySelector('[data-dict]');
         const dictBody = page.querySelector('[data-dict-body]');
@@ -385,6 +408,7 @@
         let bookCurrent = true;
         let selectedWord = '';
         let selectedContext = '';
+        let selectedAnchor = '';
         let accountIdPromise;
         let bookRequestSequence = 0;
         const accountId = () => accountIdPromise ||= fetch('/api/status', { credentials: 'same-origin' })
@@ -416,12 +440,12 @@
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw Error(data.error || '笔记保存失败');
             passageNotes = data.notes || [];
-            passages.querySelectorAll('.li-en').forEach(root => paintSavedNotes(root, passageNotes));
+            paintVocab();
             return passageNotes;
         }
         function renderDictNotes() {
             const list = page.querySelector('[data-dict-notes]');
-            const rows = passageNotes.filter(item => item.quote === selectedWord);
+            const rows = passageNotes.filter(item => item.quote === selectedWord && anchorFor(item) === selectedAnchor);
             list.replaceChildren();
             rows.forEach(item => {
                 const block = document.createElement('article');
@@ -434,9 +458,10 @@
         function renderBookNotes() {
             const list = page.querySelector('[data-book-notes]');
             list.replaceChildren();
-            if (!passageNotes.length) { list.textContent = '暂无笔记。划选原文后可添加。'; return; }
+            const heading = document.createElement('h3'); heading.className = 'reader-note-heading'; heading.textContent = '本篇笔记 · ' + passageNotes.length; list.append(heading);
+            if (!passageNotes.length) { const empty = document.createElement('p'); empty.className = 'vocab-item__context'; empty.textContent = '这篇还没有笔记。划词后可添加。'; list.append(empty); return; }
             passageNotes.forEach(item => {
-                const block = document.createElement('article'); block.className = 'li-book-item';
+                const block = document.createElement('article'); block.className = 'vocab-item reader-note-card';
                 const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除';
                 remove.onclick = async () => {
                     remove.disabled = true;
@@ -448,9 +473,20 @@
                 const meta = document.createElement('small');
                 meta.textContent = [item.title, item.created_at].filter(Boolean).join(' · ');
                 const locate = document.createElement('button'); locate.type = 'button'; locate.textContent = '查看原文';
-                locate.onclick = () => { if (window.innerWidth < 1100) book.hidden = true; const target = [...passages.querySelectorAll('.li-en')].find(el => el.textContent.includes(item.quote)); if (target) target.scrollIntoView({behavior:'smooth', block:'center'}); };
-                block.classList.add('li-note-card');
-                block.append(quote, text, meta, locate, remove);
+                locate.onclick = () => {
+                    if (window.innerWidth < 1100) setBookOpen(false);
+                    const anchor = anchorFor(item) || '';
+                    const question = anchor.match(/^q(\d+):/);
+                    const target = question
+                        ? page.querySelector('[data-qscope="' + question[1] + '"]')
+                        : passages.querySelector('[data-line="' + Number(anchor.split(':')[0]) + '"]');
+                    if (target) target.scrollIntoView({behavior:'smooth', block:'center'});
+                };
+                quote.className = 'vocab-item__word';
+                text.className = 'vocab-item__context';
+                const actions = document.createElement('div'); actions.className = 'reader-note-actions';
+                actions.append(locate, remove);
+                block.append(quote, text, meta, actions);
                 list.append(block);
             });
         }
@@ -464,12 +500,18 @@
             const query = page.querySelector('[data-book-search]').value.trim().toLowerCase();
             const rows = bookWords.filter(row => (!bookCurrent || row.source === sourcePath)
                 && (!query || (row.word + ' ' + row.title + ' ' + row.context).toLowerCase().includes(query)));
-            page.querySelector('[data-book-scope]').textContent = bookCurrent ? '本题 · 切换全部' : '全部题目 · 切换本题';
-            page.querySelector('[data-book-count]').textContent = `${rows.length} 个词`;
+            for (const tab of page.querySelectorAll('[data-book-scope]')) {
+                const current = tab.dataset.bookScope === 'current';
+                tab.textContent = current ? '本篇 (' + bookWords.filter(row => row.source === sourcePath).length + ')' : '全部听力 (' + bookWords.length + ')';
+                tab.classList.toggle('active', current === bookCurrent);
+                tab.setAttribute('aria-pressed', String(current === bookCurrent));
+            }
+            page.querySelector('[data-book-count]').textContent = String(rows.length);
+            page.querySelector('.li-book-status').textContent = rows.length + ' 个词';
             bookList.replaceChildren();
-            if (!rows.length) { bookList.textContent = '暂无生词。划选原文后可在词典中收录。'; return; }
+            if (!rows.length) { bookList.innerHTML = '<div class="vocab-empty-box"><p class="vocab-empty-title">暂无生词</p><p class="vocab-empty-desc">在正文中选择词语，查看释义后点击“收录到生词本”。</p></div>'; return; }
             rows.forEach(row => {
-                const item = document.createElement('article'); item.className = 'li-book-item';
+                const item = document.createElement('article'); item.className = 'vocab-item';
                 const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '移除';
                 remove.onclick = async () => {
                     remove.disabled = true; remove.textContent = '移除中…';
@@ -501,22 +543,58 @@
                 };
                 const context = document.createElement('p'); context.textContent = row.context || '';
                 const origin = document.createElement('small'); origin.textContent = row.title || '听力原文';
-                item.append(remove, title, lookup, context, origin, definition); bookList.append(item);
+                const main = document.createElement('div'); main.className = 'vocab-item__main';
+                title.className = 'vocab-item__word'; context.className = 'vocab-item__context'; remove.className = 'vocab-delete-btn';
+                const header = document.createElement('div'); header.className = 'vocab-item__header';
+                lookup.className = 'vocab-speak-btn'; lookup.setAttribute('aria-label','查看词典'); lookup.textContent = 'ⓘ';
+                header.append(title, lookup);
+                const occurrence = document.createElement('div'); occurrence.className = 'vocab-occurrence-row'; occurrence.append(context);
+                origin.className = 'vocab-item__source'; main.append(header, definition, occurrence); if (!bookCurrent) main.append(origin); item.append(main, remove); bookList.append(item);
             });
         }
+        const manual = page.querySelector('#vocab-manual-input');
+        page.querySelector('#vocab-manual-add-btn').onclick = async event => {
+            const word = manual.value.trim(), button = event.currentTarget;
+            if (!word || button.disabled) return;
+            button.disabled = true;
+            try {
+                if (!bookWords.some(row => row.source === sourcePath && row.word.toLowerCase() === word.toLowerCase()))
+                    await bookRequest('add',{word,source:sourcePath,title:data.title,context:'',anchor:'manual'});
+                manual.value = ''; renderBook();
+            } catch (error) { noteText(error.message); } finally { button.disabled = false; }
+        };
+        page.querySelector('[data-book-export]').onclick = () => {
+            const words = bookWords.filter(row => row.source === sourcePath);
+            const url = URL.createObjectURL(new Blob([words.map(row => [row.word,row.context].filter(Boolean).join('\n')).join('\n\n')],{type:'text/plain;charset=utf-8'}));
+            const link = document.createElement('a'); link.href = url; link.download = (data.title || '精听') + '-生词.txt'; link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
+        page.querySelector('[data-book-clear]').onclick = async event => {
+            const rows = bookWords.filter(row => row.source === sourcePath), button = event.currentTarget;
+            if (!rows.length || !confirm('清空本篇的 ' + rows.length + ' 个生词？')) return;
+            button.disabled = true;
+            try { for (const row of rows) await bookRequest('remove',{word:row.word,source:sourcePath}); }
+            catch (error) { noteText(error.message); }
+            finally { button.disabled = false; renderBook(); paintVocab(); refreshSaveButton(); }
+        };
+        function setBookOpen(open) {
+            book.hidden = !open;
+            book.classList.toggle('active', open);
+            page.querySelector('[data-book-open]').setAttribute('aria-expanded', String(open));
+        }
         page.querySelector('[data-book-open]').onclick = async () => {
-            book.hidden = false; bookList.textContent = '正在加载生词本…';
+            setBookOpen(true); bookList.textContent = '正在加载生词本…';
             try { await bookRequest(); renderBook(); await noteRequest(); renderBookNotes(); } catch (error) { bookList.textContent = error.message + '，请关闭后重试。'; }
         };
-        page.querySelector('[data-book-close]').onclick = () => { book.hidden = true; };
-        book.onclick = event => { if (event.target === book) book.hidden = true; };
-        page.querySelector('[data-book-scope]').onclick = () => { bookCurrent = !bookCurrent; renderBook(); };
+        page.querySelector('[data-book-close]').onclick = () => { setBookOpen(false); };
+        book.onclick = event => { if (event.target === book) setBookOpen(false); };
+        page.querySelectorAll('[data-book-scope]').forEach(tab => { tab.onclick = () => { bookCurrent = tab.dataset.bookScope === 'current'; renderBook(); }; });
         page.querySelector('[data-book-search]').oninput = renderBook;
         page.querySelector('[data-dict-save]').onclick = async event => {
             if (!selectedWord) return;
             const button = event.currentTarget; button.disabled = true; button.textContent = '保存中…';
             try {
-                await bookRequest('add', { word: selectedWord, source: sourcePath, title: data.title, context: selectedContext });
+                await bookRequest('add', { word: selectedWord, source: sourcePath, title: data.title, context: selectedContext, anchor: selectedAnchor });
                 refreshSaveButton(); paintVocab(); if (!book.hidden) renderBook();
             } catch (error) { button.disabled = false; button.textContent = '重试收录'; noteText(error.message); }
         };
@@ -531,7 +609,7 @@
             if (!selectedWord || !text) return;
             const button = event.currentTarget; button.disabled = true; button.textContent = '保存中…';
             try {
-                await noteRequest('add', { quote: selectedWord, note: text, title: data.title || '' });
+                await noteRequest('add', { quote: selectedWord, anchor: selectedAnchor, note: text, title: data.title || '' });
                 input.value = '';
                 page.querySelector('[data-dict-note-form]').hidden = true;
                 renderDictNotes();
@@ -550,51 +628,6 @@
         const segments = data.segments || [];
         const nodes = [];
         const posKey = 'ielts-listening-intensive-pos:' + new URL(data.audio, location.origin).pathname;
-        const syncKey = 'ielts-listening-intensive-sync:' + sourcePath;
-        let syncAnchors = [];
-        try {
-            const stored = JSON.parse(localStorage.getItem(syncKey) || '[]');
-            if (Array.isArray(stored)) syncAnchors = stored.filter(row => Number.isFinite(row?.source) && Number.isFinite(row?.audio)).slice(-2);
-        } catch (_) {}
-        if (syncAnchors.length === 2) {
-            const slope = (syncAnchors[1].audio - syncAnchors[0].audio) / (syncAnchors[1].source - syncAnchors[0].source);
-            if (!Number.isFinite(slope) || slope < 0.3 || slope > 3) syncAnchors = [];
-        }
-        segments.forEach(seg => { seg.rawStart = seg.start; seg.rawEnd = seg.end; });
-        function applySync() {
-            const anchors = [...syncAnchors].sort((a, b) => a.source - b.source);
-            const slope = anchors.length === 2 ? (anchors[1].audio - anchors[0].audio) / (anchors[1].source - anchors[0].source) : 1;
-            const convert = value => value == null ? null : Math.max(0, anchors.length ? anchors[0].audio + (value - anchors[0].source) * slope : value);
-            segments.forEach((seg, index) => {
-                seg.start = convert(seg.rawStart);
-                seg.end = convert(seg.rawEnd);
-                nodes[index]?.querySelector('.li-line-play')?.replaceChildren(document.createTextNode(fmt(seg.start)));
-            });
-            page.querySelector('[data-sync-reset]').hidden = !anchors.length;
-            currentIndex = -2;
-            if (audio.readyState > 0) paintTicks();
-            if (nodes.length) update();
-        }
-        function alignSentence(index) {
-            const source = segments[index]?.rawStart;
-            if (source == null || !Number.isFinite(audio.currentTime)) return;
-            const previous = syncAnchors;
-            syncAnchors = syncAnchors.length === 1 && Math.abs(syncAnchors[0].source - source) > 10
-                ? [syncAnchors[0], { source, audio: audio.currentTime }]
-                : [{ source, audio: audio.currentTime }];
-            if (syncAnchors.length === 2) {
-                const slope = (syncAnchors[1].audio - syncAnchors[0].audio) / (syncAnchors[1].source - syncAnchors[0].source);
-                if (slope < 0.3 || slope > 3 || !Number.isFinite(slope)) {
-                    syncAnchors = previous; noteText('两处对齐点冲突，请重置后重试'); return;
-                }
-            }
-            try { localStorage.setItem(syncKey, JSON.stringify(syncAnchors)); } catch (_) {}
-            applySync(); noteText(syncAnchors.length === 2 ? '已按两处时间点对齐' : '已对齐这一句，可再对齐一处修正漂移');
-        }
-        page.querySelector('[data-sync-reset]').onclick = () => {
-            syncAnchors = []; try { localStorage.removeItem(syncKey); } catch (_) {}
-            applySync(); noteText('已恢复原始时间');
-        };
         let rateIndex = RATES.indexOf(Number(storeGet('ielts-listening-intensive-rate')));
         if (rateIndex < 0) rateIndex = RATES.indexOf(1);
         let pointA = null;
@@ -602,6 +635,7 @@
         let regionLock = false;
         let dragging = false;
         let restored = false;
+        let pendingSeek = null;
         let lastSave = 0;
         let dictSeq = 0;
         let selectTimer;
@@ -616,11 +650,38 @@
         passages.addEventListener('wheel',()=>setFollow(false),{passive:true});
         passages.addEventListener('touchmove',()=>setFollow(false),{passive:true});
         const timed=segments.map((seg,index)=>({seg,index})).filter(x=>x.seg.start!=null);
-        if (!timed.length) page.querySelector('.li-sync-hint').hidden = true;
-        applySync();
         function nextSentence(delta){const i=activeIndex(audio.currentTime);let at=timed.findIndex(x=>x.index===i);if(at<0)at=delta>0?-1:1;const item=timed[Math.max(0,Math.min(timed.length-1,at+delta))];if(item){pointA=pointB=null;seekTo(item.seg.start);setFollow(true);play();}}
         page.querySelector('[data-prev]').onclick=()=>nextSentence(-1);
         page.querySelector('[data-next]').onclick=()=>nextSentence(1);
+        if (data.aligned) {
+            const toggle = document.createElement('button');
+            toggle.type = 'button';
+            toggle.dataset.wordListen = '1';
+            toggle.textContent = '逐词点听';
+            toggle.setAttribute('aria-pressed', 'false');
+            page.querySelector('[data-repeat]').after(toggle);
+            toggle.onclick = () => {
+                const on = toggle.getAttribute('aria-pressed') !== 'true';
+                toggle.setAttribute('aria-pressed', String(on));
+                toggle.textContent = on ? '退出逐词点听' : '逐词点听';
+                passages.classList.toggle('li-word-mode', on);
+                if (on) { dict.hidden = true; getSelection()?.removeAllRanges(); showWordListenTip(); }
+                paintVocab();
+            };
+            passages.addEventListener('click', event => {
+                const word = event.target.closest('[data-word-start]');
+                if (!word || !passages.classList.contains('li-word-mode')) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                getSelection()?.removeAllRanges();
+                passages.querySelectorAll('.is-word-hit').forEach(item => item.classList.remove('is-word-hit'));
+                word.classList.add('is-word-hit');
+                dict.hidden = true;
+                pointA = pointB = null;
+                seekTo(Number(word.dataset.wordStart));
+                play();
+            }, true);
+        }
         page.querySelector('[data-repeat]').onclick=()=>{const i=activeIndex(audio.currentTime),seg=segments[i];if(!seg||seg.start==null||seg.end==null||seg.end<=seg.start){noteText('本句没有完整时间范围，可手动设置 A、B。');return;}pointA=seg.start;pointB=seg.end;seekTo(pointA);update();play();};
         ['prev','next','repeat','current'].forEach(key=>{page.querySelector('[data-'+key+']').disabled=!timed.length;});
         const dock=page.querySelector('.li-dock');
@@ -661,14 +722,9 @@
                 control.className='li-line-control'+(seg.start==null?'':' li-line-play');
                 control.textContent=seg.start==null?String(index+1).padStart(2,'0'):fmt(seg.start);
                 if(seg.start!=null){control.type='button';control.setAttribute('aria-label','播放第 '+(index+1)+' 句');control.onclick=()=>{pointA=pointB=null;seekTo(seg.start);play();};}
-                en.textContent=seg.text;
-                const zh=document.createElement('p');zh.className='li-zh';zh.textContent='正在加载译文…';
+                en.dataset.line = index; en.textContent=seg.text;
+                const zh=document.createElement('p');zh.className='li-zh';zh.textContent=seg.zh||'正在加载译文…';
                 section.append(control,en,zh);
-                if (seg.start != null) {
-                    const sync = document.createElement('button'); sync.type = 'button'; sync.className = 'li-sync';
-                    sync.textContent = '对齐'; sync.title = '播放到这一句时点击，对齐时间轴';
-                    sync.onclick = () => alignSentence(index); section.append(sync);
-                }
                 passages.append(section);
                 nodes.push(section);
             });
@@ -676,44 +732,151 @@
             paintVocab();
         }
 
-        function paintVocab() {
-            const terms = [...new Set(bookWords.map(row => String(row.word || '').replace(/\s+/g, ' ').trim()).filter(word => word.length > 1 && /[A-Za-z]/.test(word)))];
-            passages.querySelectorAll('.li-en').forEach(node => { highlightTerms(node, terms); paintSavedNotes(node, passageNotes); });
+        function anchorFor(item) {
+            if (item.anchor) return item.anchor;
+            const quote = item.quote || item.word;
+            if (!quote) return null;
+            let found = null;
+            for (const [i, seg] of segments.entries()) {
+                if (item.context && item.context !== seg.text) continue;
+                const at = seg.text.indexOf(quote);
+                if (at < 0) continue;
+                if (found || seg.text.indexOf(quote, at + 1) >= 0) return null;
+                found = i + ':' + at;
+            }
+            return found;
         }
 
-        function highlightTerms(root, terms) {
-            root.querySelectorAll('mark.listening-vocab-word').forEach(mark => mark.replaceWith(mark.ownerDocument.createTextNode(mark.textContent)));
-            root.normalize();
-            if (!terms.length) return;
-            const pattern = terms.slice().sort((a, b) => b.length - a.length)
-                .map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')).join('|');
-            const re = new RegExp('(^|[^A-Za-z])(' + pattern + ')(?![A-Za-z])', 'gi');
-            const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-            const nodes = [];
-            while (walker.nextNode()) nodes.push(walker.currentNode);
-            nodes.forEach(node => {
-                const text = node.nodeValue;
-                if (!text || !/[A-Za-z]/.test(text)) return;
-                re.lastIndex = 0;
-                if (!re.test(text)) return;
-                re.lastIndex = 0;
-                const frag = node.ownerDocument.createDocumentFragment();
-                let last = 0;
-                let match;
-                while ((match = re.exec(text))) {
-                    const start = match.index + match[1].length;
-                    if (start > last) frag.append(node.ownerDocument.createTextNode(text.slice(last, start)));
-                    const mark = node.ownerDocument.createElement('mark');
-                    mark.className = 'listening-vocab-word';
-                    mark.textContent = match[2];
-                    frag.append(mark);
-                    last = start + match[2].length;
-                    if (re.lastIndex === match.index) re.lastIndex += 1;
+        function paintVocab() {
+            const lines = passages.querySelectorAll('.li-en');
+            const marks = new Map();
+            const add = (item, note) => {
+                const anchor = anchorFor(item);
+                if (!anchor) return;
+                const [line, start, last, end] = anchor.split(':').map(Number);
+                if (note && Number.isInteger(last) && last > line && segments[last]) {
+                    const pieces = segments.slice(line,last+1).map((seg,i) => i === 0 ? seg.text.slice(start) : line+i === last ? seg.text.slice(0,end) : seg.text);
+                    if (pieces.join('\n').trim() !== item.quote) return;
+                    pieces.forEach((part,i) => {
+                        const index = line+i, offset = i ? 0 : start;
+                        if (!marks.has(index)) marks.set(index, []);
+                        marks.get(index).push({start:offset,end:offset+part.length,note,anchor,word:item.quote});
+                    });
+                    return;
                 }
-                if (last < text.length) frag.append(node.ownerDocument.createTextNode(text.slice(last)));
-                node.replaceWith(frag);
+                const word = item.quote || item.word;
+                if (segments[line]?.text.slice(start, start + word.length) !== word) return;
+                if (!marks.has(line)) marks.set(line, []);
+                marks.get(line).push({ start, end: start + word.length, note, anchor, word });
+            };
+            bookWords.filter(w => w.source === sourcePath).forEach(w => add(w, false));
+            passageNotes.forEach(n => add(n, true));
+            lines.forEach((line, i) => {
+                if (passages.classList.contains('li-word-mode') && segments[i].words) {
+                    const frag = document.createDocumentFragment();
+                    let from = 0;
+                    for (const [start, end, time] of segments[i].words) {
+                        frag.append(segments[i].text.slice(from, start));
+                        const word = document.createElement('span');
+                        word.dataset.wordStart = time;
+                        word.style.cursor = 'pointer';
+                        word.textContent = segments[i].text.slice(start, end);
+                        frag.append(word);
+                        from = end;
+                    }
+                    frag.append(segments[i].text.slice(from));
+                    line.replaceChildren(frag);
+                    return;
+                }
+                const spans = marks.get(i) || [];
+                const text = segments[i].text;
+                const points = [...new Set([0, text.length, ...spans.flatMap(s => [s.start, s.end])])].sort((a,b) => a-b);
+                const fragment = document.createDocumentFragment();
+                for (let j = 1; j < points.length; j++) {
+                    const start = points[j-1];
+                    const part = text.slice(start, points[j]);
+                    const active = spans.filter(s => s.start <= start && start < s.end);
+                    if (!active.length) { fragment.append(part); continue; }
+                    const mark = document.createElement('mark');
+                    const owner = active.find(span => span.note) || active[0];
+                    mark.dataset.anchor = owner.anchor;
+                    mark.dataset.length = owner.word.length;
+                    mark.className = owner.note ? 'li-saved-note' : 'listening-vocab-word';
+                    mark.textContent = part;
+                    fragment.append(mark);
+                }
+                line.replaceChildren(fragment);
             });
+            paintQuestionMarks();
         }
+
+        function textRange(scope, start, length) {
+            const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+            let seen = 0;
+            let startNode, startOffset, endNode, endOffset;
+            const endAt = start + length;
+            while (walker.nextNode()) {
+                const node = walker.currentNode;
+                const next = seen + node.length;
+                if (!startNode && start < next) { startNode = node; startOffset = start - seen; }
+                if (startNode && endAt <= next) { endNode = node; endOffset = endAt - seen; break; }
+                seen = next;
+            }
+            if (!startNode || !endNode) return null;
+            const range = document.createRange();
+            range.setStart(startNode, startOffset);
+            range.setEnd(endNode, endOffset);
+            return range;
+        }
+
+        function paintQuestionMarks() {
+            if (!window.CSS?.highlights || !window.Highlight) return;
+            const words = [], notes = [];
+            const place = (item, note) => {
+                const anchor = String(anchorFor(item) || '');
+                const match = anchor.match(/^q(\d+):(\d+)$/);
+                if (!match) return;
+                const scope = page.querySelector('[data-qscope="' + match[1] + '"]');
+                const word = item.quote || item.word || '';
+                const range = scope && textRange(scope, Number(match[2]), word.length);
+                if (range) (note ? notes : words).push(range);
+            };
+            bookWords.filter(item => item.source === sourcePath).forEach(item => place(item, false));
+            passageNotes.forEach(item => place(item, true));
+            CSS.highlights.set('li-question-vocab', new Highlight(...words));
+            CSS.highlights.set('li-question-notes', new Highlight(...notes));
+        }
+
+        page.addEventListener('click', event => {
+            const selection = window.getSelection();
+            if (!selection || !selection.isCollapsed || event.target.closest('button,input,textarea,select')) return;
+            const mark = event.target.closest('mark[data-anchor]');
+            let range;
+            if (mark) {
+                const [first, start, last, end] = mark.dataset.anchor.split(':').map(Number);
+                const line = passages.querySelector('[data-line="' + first + '"]');
+                if (!line) return;
+                if (last === undefined) range = textRange(line, start, Number(mark.dataset.length));
+                else {
+                    const tail = passages.querySelector('[data-line="' + last + '"]');
+                    range = textRange(line, start, line.textContent.length - start);
+                    const finish = tail && textRange(tail, 0, end);
+                    if (!range || !finish) return;
+                    range.setEnd(finish.endContainer, finish.endOffset);
+                }
+            } else if (event.target.closest('[data-qscope]') && window.CSS?.highlights) {
+                for (const name of ['li-question-notes','li-question-vocab']) {
+                    range = Array.from(CSS.highlights.get(name) || []).find(saved =>
+                        Array.from(saved.getClientRects()).some(r => event.clientX >= r.left && event.clientX < r.right &&
+                            event.clientY >= r.top && event.clientY < r.bottom));
+                    if (range) break;
+                }
+            }
+            if (range) {
+                selection.removeAllRanges();
+                selection.addRange(range);
+            }
+        });
 
         function fillTranslations() {
             fetch('/assets/generated/listening-translations-reviewed.json?v=20261103-translations-33', { credentials: 'same-origin' }).then((response) => {
@@ -725,14 +888,21 @@
                     if (item.en && item.zh) map.set(item.en, item.zh);
                 });
                 nodes.forEach((node, index) => {
-                    node.querySelector('.li-zh').textContent = map.get(segments[index].text) || '暂无译文';
+                    node.querySelector('.li-zh').textContent = segments[index].zh || map.get(segments[index].text) || '暂无译文';
                 });
             }).catch(() => {
-                nodes.forEach((node) => { node.querySelector('.li-zh').textContent = '译文暂时无法加载'; });
+                nodes.forEach((node, index) => {
+                    node.querySelector('.li-zh').textContent = segments[index].zh || '译文暂时无法加载';
+                });
             });
         }
 
         function seekTo(time) {
+            restored = true;
+            if (!audio.readyState) {
+                pendingSeek = time;
+                return;
+            }
             regionLock = false;
             const end = Number.isFinite(audio.duration) ? audio.duration : time;
             audio.currentTime = Math.max(0, Math.min(end, time));
@@ -898,7 +1068,10 @@
         audio.addEventListener('pause', update);
         audio.addEventListener('loadedmetadata', () => {
             paintTicks();
-            if (!restored) {
+            if (pendingSeek !== null) {
+                seekTo(pendingSeek);
+                pendingSeek = null;
+            } else if (!restored) {
                 restored = true;
                 const saved = Number(storeGet(posKey));
                 if (saved > 2 && saved < audio.duration - 1) audio.currentTime = saved;
@@ -906,11 +1079,16 @@
             update();
         });
         audio.addEventListener('ended', () => { if (pointB !== null) reachEnd(); else update(); });
-        audio.addEventListener('error', () => noteText('音频加载失败'));
+        audio.addEventListener('error', () => {
+            if (data.indexedAudio && audio.getAttribute('src') === data.indexedAudio) {
+                audio.src = data.audio;
+                audio.load();
+            } else noteText('音频加载失败');
+        });
         document.addEventListener('keydown', (event) => {
             if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
             if (event.key === 'Escape') {
-                if (!book.hidden) { book.hidden = true; return; }
+                if (!book.hidden) { setBookOpen(false); return; }
                 if (!dict.hidden) { dict.hidden = true; return; }
                 if (pointA !== null) page.querySelector('[data-clear]').click();
                 return;
@@ -929,22 +1107,58 @@
         });
         document.addEventListener('selectionchange', () => {
             clearTimeout(selectTimer);
+            if (passages.classList.contains('li-word-mode')) { dict.hidden = true; return; }
             selectTimer = setTimeout(async () => {
                 const selection = g.getSelection();
-                if (!selection || selection.isCollapsed || !passages.contains(selection.anchorNode) || !passages.contains(selection.focusNode)) return;
-                const term = selection.toString().trim();
-                if (!term || term.length > 80 || !/[A-Za-z]/.test(term)) return;
+                if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+                const range = selection.getRangeAt(0);
+                const question = range.startContainer.parentElement?.closest('[data-qscope]');
+                const inQuestion = question && page.querySelector('#reader-answer-panel')?.contains(question) && question.contains(range.endContainer);
+                const line = range.startContainer.parentElement?.closest('.li-en');
+                const lastLine = range.endContainer.parentElement?.closest('.li-en');
+                const inLine = line && lastLine && passages.contains(line) && passages.contains(lastLine);
+                if (!inQuestion && !inLine) return;
+                const prefix = range.cloneRange();
+                prefix.selectNodeContents(inQuestion ? question : line);
+                prefix.setEnd(range.startContainer, range.startOffset);
+                const raw = range.toString();
+                let start = prefix.toString().length + raw.length - raw.trimStart().length;
+                let term = raw.trim();
+                const multi = inLine && line !== lastLine;
+                selectedAnchor = inQuestion ? 'q' + question.dataset.qscope + ':' + start : line.dataset.line + ':' + start;
+                if (multi) {
+                    const first = Number(line.dataset.line), last = Number(lastLine.dataset.line);
+                    const tail = range.cloneRange();
+                    tail.selectNodeContents(lastLine);
+                    tail.setEnd(range.endContainer, range.endOffset);
+                    const end = tail.toString().trimEnd().length;
+                    const parts = segments.slice(first,last+1).map((seg,i) => i === 0 ? seg.text.slice(start) : first+i === last ? seg.text.slice(0,end) : seg.text);
+                    term = parts.join('\n').trim();
+                    selectedAnchor += ':' + last + ':' + end;
+                }
+                if (!term || term.length > 4000) return;
+                const wordLike = !multi && term.length <= 80 && /[A-Za-z]/.test(term);
                 selectedWord = term;
-                selectedContext = selection.anchorNode?.parentElement?.closest('.li-sentence')?.querySelector('.li-en')?.textContent || '';
+                selectedContext = (inQuestion ? question : line).textContent || '';
                 const noteForm = page.querySelector('[data-dict-note-form]');
                 if (document.activeElement !== page.querySelector('[data-dict-note-input]')) noteForm.hidden = true;
+                page.querySelector('[data-dict-save]').hidden = !wordLike;
                 refreshSaveButton();
                 renderDictNotes();
                 if (!bookLoaded) bookRequest().then(refreshSaveButton).catch(() => {});
                 const id = ++dictSeq;
-                const rect = selection.getRangeAt(0).getBoundingClientRect();
-                dict.querySelector('strong').textContent = term;
+                const rect = range.getBoundingClientRect();
+                const heading = dict.querySelector('strong');
+                heading.textContent = term;
+                heading.title = term;
                 dictBody.replaceChildren();
+                if (!wordLike) {
+                    const hint = document.createElement('p');
+                    hint.textContent = '选中文字可添加笔记';
+                    dictBody.append(hint);
+                    placeDict(rect);
+                    return;
+                }
                 const pending = document.createElement('p');
                 pending.textContent = '查询中…';
                 dictBody.append(pending);
@@ -967,7 +1181,123 @@
             if (!dict.hidden && !dict.contains(event.target)) dict.hidden = true;
         });
 
+        function showWordListenTip() {
+            const key = 'ielts-listening-word-listen-tip-v1';
+            try { if (localStorage.getItem(key) === '1') return; localStorage.setItem(key, '1'); } catch (_) { return; }
+            const layer = document.createElement('div');
+            layer.className = 'li-glass-layer';
+            layer.innerHTML = '<div class="li-glass-dialog" role="dialog" aria-modal="true" aria-labelledby="li-word-tip-title"><h2 id="li-word-tip-title">逐词点听</h2><p>现在点原文里的词只会从那里播放，不会打开词典。退出逐词点听后，划词查词会恢复。</p><div class="li-glass-actions"><button type="button" data-tip-close>知道了</button></div></div>';
+            page.append(layer);
+            const close = () => layer.remove();
+            layer.querySelector('[data-tip-close]').onclick = close;
+            layer.querySelector('[data-tip-close]').focus();
+        }
+
+        function showFirstVisitGuide() {
+            if (!window.IELTS_ACCOUNT || window.IELTS_ACCOUNT.listeningTimelineGuide !== true) return;
+            const key = 'ielts-listening-intensive-guide-v1';
+            try { if (localStorage.getItem(key) === '1') return; } catch (_) { return; }
+            const remember = () => { try { localStorage.setItem(key, '1'); } catch (_) {} };
+            const wordButton = page.querySelector('[data-word-listen]');
+            const layer = document.createElement('div');
+            layer.className = 'li-glass-layer';
+            const dialog = document.createElement('div');
+            dialog.className = 'li-glass-dialog';
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+            dialog.setAttribute('aria-labelledby', 'li-guide-title');
+            dialog.innerHTML = '<h2 id="li-guide-title">精听时间轴已修复</h2><p>原文时间轴已经和音频对齐。底部的「逐词点听」打开后，点原文里的词，就会从那个词开始播放。</p><div class="li-glass-actions"><button type="button" data-guide-skip>知道了</button><button type="button" data-guide-start>查看指引</button></div>';
+            layer.append(dialog);
+            page.append(layer);
+            dialog.querySelector('[data-guide-start]').focus();
+            const close = () => { remember(); layer.remove(); window.removeEventListener('resize', place); };
+            dialog.querySelector('[data-guide-skip]').onclick = close;
+            let step = 0;
+            let steps = [];
+            const ring = document.createElement('div');
+            ring.className = 'li-glass-ring';
+            const card = document.createElement('div');
+            card.className = 'li-glass-card';
+            card.setAttribute('role', 'dialog');
+            card.setAttribute('aria-modal', 'true');
+            card.innerHTML = '<strong></strong><p></p><div class="li-glass-actions"><button type="button" data-guide-skip>跳过</button><button type="button" data-guide-next>下一步</button></div>';
+            function restoreWordMode() {
+                if (!wordButton || wordButton.getAttribute('aria-pressed') !== 'true') return;
+                wordButton.setAttribute('aria-pressed', 'false');
+                wordButton.textContent = '逐词点听';
+                passages.classList.remove('li-word-mode');
+                paintVocab();
+            }
+            function place() {
+                const current = steps[step];
+                if (!current?.target?.isConnected) return;
+                current.target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                const rect = current.target.getBoundingClientRect();
+                const pad = 6;
+                ring.style.left = Math.max(0, rect.left - pad) + 'px';
+                ring.style.top = Math.max(0, rect.top - pad) + 'px';
+                ring.style.width = rect.width + pad * 2 + 'px';
+                ring.style.height = rect.height + pad * 2 + 'px';
+                const cardWidth = Math.min(320, window.innerWidth - 24);
+                card.style.width = cardWidth + 'px';
+                card.style.left = '12px';
+                card.style.top = '12px';
+                const cardRect = card.getBoundingClientRect();
+                const gap = 16;
+                let top = rect.top - cardRect.height - gap;
+                if (top < 12) top = rect.bottom + gap;
+                if (top + cardRect.height > window.innerHeight - 8) top = 12;
+                let left = Math.max(12, Math.min(rect.left, window.innerWidth - cardWidth - 12));
+                card.style.top = top + 'px';
+                card.style.left = left + 'px';
+                const placed = card.getBoundingClientRect();
+                const overlaps = placed.bottom > rect.top - 8 && placed.top < rect.bottom + 8 && placed.right > rect.left - 8 && placed.left < rect.right + 8;
+                if (overlaps) {
+                    card.style.top = '12px';
+                    card.style.left = '12px';
+                }
+            }
+            function showStep() {
+                const current = steps[step];
+                card.querySelector('strong').textContent = current.title;
+                card.querySelector('p').textContent = current.text;
+                const next = card.querySelector('[data-guide-next]');
+                next.textContent = step === steps.length - 1 ? '完成' : '下一步';
+                place();
+            }
+            dialog.querySelector('[data-guide-start]').onclick = () => {
+                const cue = passages.querySelector('.li-line-play');
+                steps = wordButton ? [
+                    { title: '逐词点听', text: '点底部这个按钮后，原文里的词可以单独点。', target: wordButton },
+                    { title: '从词开始播放', text: '点一个词，播放会从这里开始。', target: null, prepare() {
+                        wordButton.setAttribute('aria-pressed', 'true');
+                        wordButton.textContent = '退出逐词点听';
+                        passages.classList.add('li-word-mode');
+                        paintVocab();
+                        this.target = passages.querySelector('[data-word-start]');
+                    } }
+                ] : (cue ? [{ title: '时间轴', text: '句首时间已经和音频对齐，点这里从这一句播放。', target: cue }] : []);
+                if (!steps.length) { close(); return; }
+                dialog.remove();
+                layer.classList.add('is-guide');
+                layer.append(ring, card);
+                steps[0].prepare?.();
+                showStep();
+                window.addEventListener('resize', place);
+                page.querySelector('.li-scroll')?.addEventListener('scroll', place, { passive: true });
+            };
+            card.querySelector('[data-guide-skip]').onclick = () => { restoreWordMode(); close(); };
+            card.querySelector('[data-guide-next]').onclick = () => {
+                if (step >= steps.length - 1) { restoreWordMode(); close(); return; }
+                step += 1;
+                steps[step].prepare?.();
+                if (!steps[step].target) { restoreWordMode(); close(); return; }
+                showStep();
+            };
+        }
+
         buildScript();
+        showFirstVisitGuide();
         bookRequest().then(paintVocab).catch(() => {});
         noteRequest().catch(() => {});
         update();

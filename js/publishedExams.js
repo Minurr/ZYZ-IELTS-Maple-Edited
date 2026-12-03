@@ -18,15 +18,8 @@
     const style = document.createElement('style');
     style.textContent = `
 #published-exams[hidden]{display:none}
-#published-exams{margin:0 0 18px;padding:18px 18px 8px;border:1px solid rgba(255,255,255,.58);border-radius:28px;background:rgba(255,255,255,.22);box-shadow:0 24px 54px rgba(15,23,42,.12);backdrop-filter:blur(24px) saturate(145%);-webkit-backdrop-filter:blur(24px) saturate(145%)}
-#published-exams h2{margin:0 0 8px;font-size:18px}
-#published-exams article{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;margin:0 0 10px;padding:14px 16px;border-radius:18px;background:rgba(255,255,255,.42);border:1px solid rgba(255,255,255,.55)}
-#published-exams h3{margin:0 0 4px;font-size:16px}
-#published-exams p{margin:0;color:#3e5850}
-#published-exams .exam-pill{display:inline-block;margin-left:8px;padding:2px 9px;border-radius:999px;font-size:12px;background:#fff4df;color:#9a6b00;vertical-align:2px;font-weight:600}
-#published-exams button{background-image:none;border:1px solid rgba(255,255,255,.66);border-radius:var(--shui-radius-sm);padding:9px 18px;background:rgba(255,255,255,.44);color:#0f172a;cursor:pointer;font-size:13px;font-weight:600;letter-spacing:.02em;box-shadow:0 10px 24px rgba(15,23,42,.08);backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);transition:background-color .2s ease,box-shadow .2s ease,transform .2s ease}
-#published-exams button:hover:not(:disabled){background:rgba(255,255,255,.52);transform:translateY(-1px);box-shadow:0 16px 30px rgba(15,23,42,.14)}
-#published-exams button[disabled]{background:rgba(255,255,255,.16);color:rgba(15,23,42,.42);border-color:rgba(255,255,255,.34);box-shadow:none;cursor:default;backdrop-filter:none;-webkit-backdrop-filter:none}
+#published-exams{position:relative;padding:18px 20px 10px;border-radius:26px;border:1px solid rgba(255,255,255,.58);background:rgba(255,255,255,.24);box-shadow:0 24px 54px rgba(15,23,42,.12);backdrop-filter:blur(24px) saturate(145%);-webkit-backdrop-filter:blur(24px) saturate(145%)}
+#published-exams h2{margin:0 0 10px;font-size:18px;color:#1f3d33}
 #exam-sitting{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;background:#e7f1ec}
 #exam-sitting header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 16px;background:rgba(255,255,255,.55);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%)}
 #exam-sitting iframe{flex:1;width:100%;min-height:0;border:0;background:#fff}
@@ -64,11 +57,34 @@
     function loadReview(id) {
         try { return JSON.parse(localStorage.getItem(reviewKey(id)) || 'null'); } catch (_) { return null; }
     }
-    function resultLine(exam, mine) {
-        if (!mine.submitted) return '';
-        if (exam.mode === 'suite' && mine.band?.label) return ' · 雅思 ' + mine.band.label;
-        if (exam.mode !== 'suite' && mine.accuracy != null) return ' · 正确率 ' + mine.accuracy + '%';
-        return '';
+    function scoreText(exam, mine) {
+        if (exam.mode === 'suite' && mine.band?.label) return '雅思 ' + mine.band.label;
+        if (exam.mode !== 'suite' && mine.accuracy != null) return '正确率 ' + mine.accuracy + '%';
+        return '已完成';
+    }
+    function examCopy(exam, now) {
+        const state = stateOf(exam, now);
+        const mine = exam.mine || {};
+        const done = mine.submitted && mine.submitted === mine.papers;
+        const phaseLabel = done ? '已完成' : state === 'waiting' ? '未开始' : state === 'closed' ? '已结束' : '进行中';
+        const phaseClass = done || state === 'closed' ? 'done' : state === 'waiting' ? 'wait' : 'live';
+        const copy = node('div', null, 'wr-task-copy');
+        const main = node('div', null, 'wr-task-main');
+        const heading = node('div', null, 'wr-task-heading');
+        heading.append(node('h3', exam.title), node('span', phaseLabel, 'wr-pill wr-task-status ' + phaseClass));
+        const kind = (exam.subject === 'reading' ? '阅读' : '听力') + ' - ' + (exam.mode === 'suite' ? '套题 ' + (exam.papers || []).length + ' 篇' : '散篇');
+        const progress = exam.mode === 'suite' && mine.submitted && !done ? ' - 已交 ' + mine.submitted + '/' + mine.papers : '';
+        main.append(heading, node('p', kind + progress, 'wr-task-meta'));
+        const timing = node('div', null, 'wr-task-timing');
+        const date = new Date(state === 'waiting' && !done ? exam.startAt : exam.endAt);
+        const time = date.toDateString() === now.toDateString()
+            ? '今天 ' + date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+            : when(date);
+        timing.append(node('span', done ? '考试成绩' : state === 'waiting' ? '开始时间' : '截止时间'));
+        timing.append(node('strong', done ? scoreText(exam, mine) : time));
+        timing.title = '开始：' + when(exam.startAt) + '\n截止：' + when(exam.endAt);
+        copy.append(main, timing);
+        return copy;
     }
     function paint() {
         const now = new Date(Date.now() + clockOffset);
@@ -76,23 +92,17 @@
         for (const exam of exams) {
             const state = stateOf(exam, now);
             const mine = exam.mine || {};
-            const article = document.createElement('article');
-            const copy = node('div');
-            const title = node('h3', exam.title);
-            if (state === 'waiting') title.append(node('span', '未开始', 'exam-pill'));
-            copy.append(title);
-            const kind = (exam.subject === 'reading' ? '阅读' : '听力') + ' · ' + (exam.mode === 'suite' ? '套题 ' + (exam.papers || []).length + ' 篇' : '散篇');
-            let progress = '';
-            if (exam.mode === 'suite' && mine.submitted && mine.submitted < mine.papers) progress = ' · 已交 ' + mine.submitted + '/' + mine.papers;
-            copy.append(node('p', kind + ' · ' + when(exam.startAt) + ' – ' + when(exam.endAt) + progress + resultLine(exam, mine)));
-            article.append(copy);
+            const article = node('article', null, 'wr-task-row wr-task-entry');
+            article.append(examCopy(exam, now));
             const done = mine.submitted && mine.submitted === mine.papers;
             const status = mine.paperStatus || (exam.papers || []).map(paper => ({ ...paper, submitted: false }));
-            const next = status.find(paper => !paper.submitted) || status[0];
-            const action = node('button', state === 'waiting' ? '未开始' : state === 'closed' && !done ? '已结束' : done ? (heldSuite(exam) ? '查看成绩' : '已完成') : mine.submitted ? '继续' : '开始考试');
+            const action = node('button', state === 'waiting' ? '未开始' : state === 'closed' && !done ? '已结束' : done ? (heldSuite(exam) ? '查看成绩' : '已完成') : mine.submitted ? '继续' : '开始考试', 'wr-btn');
+            action.type = 'button';
             action.disabled = state === 'waiting' || (state === 'closed' && !done) || (done && !heldSuite(exam));
             if (!action.disabled) action.onclick = () => done ? showStoredScore(exam) : beginSitting(exam, status);
-            article.append(action);
+            const actions = node('div', null, 'wr-task-actions');
+            actions.append(action);
+            article.append(actions);
             host.append(article);
         }
         host.hidden = exams.length === 0;
@@ -349,16 +359,33 @@
         }
         sitting.frame.src = readingUrl(paper.id, sitting.exam.id);
     }
+    let refreshing = false;
+    let renderedState = '';
+    const taskRefreshPaused = () => document.hidden || Boolean(document.querySelector('#writing-sitting, #exam-sitting, #embedded-practice-overlay'));
     async function refresh() {
-        if (!window.IELTS_ACCOUNT?.id) return;
+        const accountId = window.IELTS_ACCOUNT?.id;
+        if (!accountId || refreshing || taskRefreshPaused()) return;
+        refreshing = true;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12000);
         try {
-            const response = await fetch('/api/exams/mine', { headers: headers(), cache: 'no-store' });
-            if (!response.ok) { host.hidden = true; return; }
+            const response = await fetch('/api/exams/mine', { headers: headers(), cache: 'no-store', signal: controller.signal });
+            if (!response.ok) return;
             const data = await response.json();
+            if (accountId !== window.IELTS_ACCOUNT?.id || taskRefreshPaused() || sitting) return;
             exams = data.exams || [];
             clockOffset = new Date(data.serverNow || Date.now()).getTime() - Date.now();
+            const now = new Date(Date.now() + clockOffset);
+            const state = JSON.stringify([accountId, exams, exams.map(exam => stateOf(exam, now))]);
+            if (state === renderedState) return;
+            renderedState = state;
             paint();
-        } catch (_) { host.hidden = true; }
+        } catch (_) {
+            // Keep the last successful state during temporary network failures.
+        } finally {
+            clearTimeout(timeout);
+            refreshing = false;
+        }
     }
     addEventListener('message', event => {
         if (event.origin !== location.origin) return;
@@ -416,6 +443,9 @@
     });
     observer.observe(document.body, { childList: true });
     refresh();
-    setInterval(() => { if (!host.hidden && !sitting) paint(); }, 15000);
-    setInterval(() => { if (!document.hidden && !sitting) refresh(); }, 30000);
+    setInterval(refresh, 15000);
+    addEventListener('focus', refresh);
+    addEventListener('pageshow', refresh);
+    addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 })();

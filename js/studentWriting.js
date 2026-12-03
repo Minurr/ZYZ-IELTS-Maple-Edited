@@ -61,6 +61,22 @@
 .wr-btn:hover:not(:disabled){background:rgba(255,255,255,.52);transform:translateY(-1px);box-shadow:0 16px 30px rgba(15,23,42,.14)}
 .wr-btn[disabled]{background:rgba(255,255,255,.16);color:rgba(15,23,42,.42);border-color:rgba(255,255,255,.34);box-shadow:none;cursor:default;backdrop-filter:none;-webkit-backdrop-filter:none}
 .wr-task-row .wr-btn{background:rgba(255,255,255,.44);border-color:rgba(255,255,255,.66);color:#0f172a}
+
+/* Writing task cards: compact columns, neutral text, no disclosure controls. */
+#published-writing,#published-exams,#writing-hub,#overview-writing{color:#111}
+#published-writing *,#published-exams *,#writing-hub *,#overview-writing *{color:#111!important}
+#published-writing .wr-task-entry,#published-exams .wr-task-entry,#writing-hub .wr-task-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;padding:20px;border-radius:18px;background:rgba(255,255,255,.46);border:1px solid rgba(255,255,255,.6)}
+.wr-task-copy{display:grid;grid-template-columns:minmax(0,1fr) 172px;gap:24px;align-items:center;min-width:0}
+.wr-task-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+#published-writing .wr-task-heading h3,#published-exams .wr-task-heading h3,#writing-hub .wr-task-heading h3{margin:0;font-size:17px;font-weight:650;overflow-wrap:anywhere;line-height:1.4}
+.wr-task-status{margin-left:0;font-size:12px;line-height:1.5;padding:2px 9px;border-radius:999px;white-space:nowrap}
+#published-writing .wr-task-meta,#published-exams .wr-task-meta,#writing-hub .wr-task-meta{font-size:13px;line-height:1.5}
+.wr-task-timing{display:flex;flex-direction:column;gap:7px;border-left:1px solid #ddd;padding-left:20px}
+.wr-task-timing span{font-size:12px}.wr-task-timing strong{font-size:14px;font-weight:550;white-space:nowrap}
+.wr-task-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;max-width:230px}
+.wr-task-entry .wr-btn{padding:10px 16px;white-space:nowrap}
+.wr-task-entry .wr-btn:disabled{opacity:1}
+@media(max-width:700px){#published-writing .wr-task-entry,#published-exams .wr-task-entry,#writing-hub .wr-task-entry{grid-template-columns:1fr;gap:16px;padding:16px}.wr-task-copy{grid-template-columns:1fr;gap:12px}.wr-task-timing{flex-direction:row;align-items:center;gap:12px;border-left:0;padding-left:0}.wr-task-actions{max-width:none;justify-content:flex-end}.wr-hub-card{padding:20px 16px}}
 `;
     document.head.append(style);
 
@@ -94,7 +110,13 @@
             month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
         });
     }
-    const kindName = kind => kind === 'task1' ? '小作文 Task 1' : '大作文 Task 2';
+    const kindName = kind => ({'translation': '句子翻译', 'general': '通用作业', 'task1': '小作文 Task 1', 'task2': '大作文 Task 2'})[kind];
+    function translationResult(source) {
+        const verdicts = source?.feedback?.verdicts;
+        if (!Array.isArray(verdicts) || !verdicts.length || verdicts.some(item => typeof item !== 'boolean')) return '';
+        const score = '正确 ' + verdicts.filter(Boolean).length + '/' + verdicts.length;
+        return source.rating ? score + ' · ' + source.rating : score;
+    }
     function phase(task) {
         if (task.cancelled) return ['已撤回', 'off'];
         const now = Date.now();
@@ -103,32 +125,49 @@
         return ['进行中', 'live'];
     }
 
+    function taskCopy(task) {
+        const copy = node('div', null, 'wr-task-copy');
+        const [phaseLabel] = phase(task);
+        const done = task.mine?.submitted;
+        const graded = done && task.feedback?.published;
+        const translated = task.kind === 'translation' ? translationResult(task) : '';
+        const label = done && task.kind === 'translation' ? (translated ? '已批改' : '等待 AI 批改') : done && task.minWords === 0 ? (task.rating ? '已评级' : '已提交') : done ? (graded ? '已批改' : '待批改') : task.returned && phaseLabel === '进行中' ? '已退回' : phaseLabel;
+        const main = node('div', null, 'wr-task-main');
+        const heading = node('div', null, 'wr-task-heading');
+        heading.append(node('h3', task.title), node('span', label, 'wr-pill wr-task-status ' + (done ? 'done' : phase(task)[1])));
+        main.append(heading, node('p', kindName(task.kind) + ' - ' + task.minutes + ' 分钟' + (task.minWords ? ' - ' + task.minWords + ' Words' : ''), 'wr-task-meta'));
+        const timing = node('div', null, 'wr-task-timing');
+        const date = new Date(phaseLabel === '未开始' ? task.startAt : task.endAt);
+        const today = new Date();
+        const time = date.toDateString() === today.toDateString()
+            ? '今天 ' + date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : when(date);
+        timing.append(node('span', done ? ((task.kind === 'translation' ? translated : graded) ? '批改结果' : '提交状态') : phaseLabel === '未开始' ? '开始时间' : '截止时间'));
+        timing.append(node('strong', done ? (task.kind === 'translation' ? (translated || '等待 AI 批改') : task.minWords === 0 ? (task.rating || '待评级') : graded ? (task.feedback.overall == null ? '查看评语' : '总分 ' + task.feedback.overall) : '等待教师批改') : time));
+        timing.title = '开始：' + when(task.startAt) + '\n截止：' + when(task.endAt);
+        copy.append(main, timing);
+        return copy;
+    }
+
     /* ---------- assignment strip (outside the overview panel) ------------ */
     function paintTasks() {
         tasksHost.replaceChildren();
         if (!tasks.length) { tasksHost.hidden = true; return; }
         tasksHost.hidden = false;
-        const head = node('h2', '写作任务');
+        const head = node('h2', tasks.some(t => !t.minWords) ? '写作与作业' : '写作任务');
         tasksHost.append(head);
         for (const task of tasks) {
             const [label, status] = phase(task);
-            const row = node('article', null, 'wr-task-row');
-            const copy = node('div');
-            const title = node('h3', task.title);
-            title.append(node('span', label, 'wr-pill ' + status));
-            copy.append(title);
+            const row = node('article', null, 'wr-task-row wr-task-entry');
+            const copy = taskCopy(task);
             const done = task.mine?.submitted;
-            const result = task.feedback && task.feedback.published
-                ? '已批改 · 总分 ' + (task.feedback.overall ?? '-')
-                : done ? '已提交，等老师批改' : '';
-            copy.append(node('p', kindName(task.kind) + ' · ' + task.minutes + ' 分钟 · 至少 ' + task.minWords + ' 词 · ' + when(task.startAt) + ' – ' + when(task.endAt)));
-            if (result) copy.append(node('p', result));
-            const action = node('button', done ? (task.feedback ? '查看反馈' : '查看作文') : label === '未开始' ? '未开始' : label === '已结束' ? '已结束' : '开始写作', 'wr-btn');
+            const action = node('button', done ? (task.minWords === 0 ? '查看作业' : task.feedback ? '查看反馈' : '查看作文') : label === '未开始' ? '未开始' : label === '已结束' ? '已结束' : task.minWords ? '开始写作' : '开始作业', 'wr-btn');
             action.type = 'button';
             const blocked = !done && (label === '未开始' || label === '已结束');
             action.disabled = blocked;
             if (!blocked) action.onclick = () => openPaper(task.id, done);
-            row.append(copy, action);
+            const actions = node('div', null, 'wr-task-actions');
+                actions.append(...(task.minWords && task.feedback ? [docxButton(task.id)] : []), action);
+                row.append(copy, actions);
             tasksHost.append(row);
         }
     }
@@ -151,43 +190,43 @@
         const section = ensureSection();
         if (!section) return;
         section.replaceChildren();
-        const title = node('h3', null, 'overview-section-title');
-        title.append(node('span', '写作', 'overview-section-label'));
-        section.append(title);
-        const counts = {
-            task1: history.filter(item => item.kind === 'task1').length,
-            task2: history.filter(item => item.kind === 'task2').length
-        };
-        const known = {
-            task1: tasks.filter(item => item.kind === 'task1' && !item.cancelled),
-            task2: tasks.filter(item => item.kind === 'task2' && !item.cancelled)
-        };
-        [['task1', '小作文 Task 1'], ['task2', '大作文 Task 2']].forEach(([kind, name]) => {
+        for (const [label, kinds] of [['写作', ['task1','task2']], ['作业', ['translation','general']]]) {
+            const title = node('h3', null, 'overview-section-title');
+            title.append(node('span', label, 'overview-section-label'));
+            section.append(title);
+            kinds.forEach(kind => appendCard(kind, label));
+        }
+        function appendCard(kind, label) {
+            const name = kindName(kind);
+            const isHomework = label === '作业';
             const card = node('div', null, 'category-card');
             const header = node('div', null, 'category-header');
-            header.append(icon(kind === 'task1' ? 'chart' : 'pen'));
+            header.append(icon(kind === 'task1' ? 'chart' : kind === 'translation' ? 'book' : 'pen'));
             const copy = node('div');
-            const pending = known[kind].filter(item => !item.mine?.submitted).length;
+            const pending = tasks.filter(item => item.kind === kind && !item.cancelled && !item.mine?.submitted && phase(item)[1] === 'live').length;
+            const count = history.filter(item => item.kind === kind).length;
             copy.append(node('div', name, 'category-title'));
-            copy.append(node('div', counts[kind] + ' 篇 · 目标 ' + (kind === 'task1' ? '150' : '250') + ' 词' + (pending ? ' · ' + pending + ' 个进行中' : ''), 'category-meta'));
+            copy.append(node('div', (isHomework ? '已交 ' + count + ' 份' : count + ' 篇 - 目标 ' + (kind === 'task1' ? '150' : '250') + ' 词') + (pending ? ' - ' + pending + ' 个进行中' : ''), 'category-meta'));
             header.append(copy);
             const actions = node('div', null, 'category-actions');
             actions.style.cssText = 'display:flex;justify-content:space-between;align-items:center;flex-wrap:nowrap';
             const open = node('button', '查看记录', 'btn btn-secondary');
             open.type = 'button';
             open.onclick = () => openHub('history', kind);
-            const start = node('button', '写作任务', 'btn');
+            const start = node('button', isHomework ? '查看作业' : '写作任务', 'btn');
             start.type = 'button';
-            start.onclick = () => openHub('tasks', '');
+            start.onclick = () => openHub('tasks', kind);
             actions.append(open, start);
             card.append(header, actions);
             section.append(card);
-        });
+        }
     }
 
     /* ---------- hub ------------------------------------------------------ */
     let hub = null;
+    let homeworkHub = false;
     function openHub(tab, filter) {
+        homeworkHub = ['translation','general'].includes(filter);
         hubTab = tab || 'tasks';
         hubFilter = filter || '';
         if (!hub) {
@@ -220,8 +259,10 @@
         if (!hub) return;
         const tabs = hub.querySelector('#wr-tabs');
         const body = hub.querySelector('#wr-hub-body');
+        hub.querySelector('h2').textContent = homeworkHub ? '作业' : '写作';
+        const inGroup = item => ['translation','general'].includes(item.kind) === homeworkHub;
         tabs.replaceChildren();
-        [['tasks', '写作任务'], ['history', '写作记录']].forEach(([value, label]) => {
+        [['tasks', homeworkHub ? '作业任务' : '写作任务'], ['history', homeworkHub ? '作业记录' : '写作记录']].forEach(([value, label]) => {
             const tab = node('button', label, 'wr-tab' + (hubTab === value ? ' active' : ''));
             tab.type = 'button';
             tab.onclick = () => { hubTab = value; paintHub(); };
@@ -230,54 +271,62 @@
         body.replaceChildren();
 
         if (hubTab === 'tasks') {
-            if (!tasks.length) { body.append(node('p', '目前没有写作任务。', 'wr-empty')); return; }
-            for (const task of tasks) {
+            const visibleTasks = tasks.filter(item => inGroup(item) && (!hubFilter || item.kind === hubFilter));
+            if (!visibleTasks.length) { body.append(node('p', '目前没有' + (kindName(hubFilter) || '相关') + '任务。', 'wr-empty')); return; }
+            for (const task of visibleTasks) {
                 const [label, status] = phase(task);
-                const row = node('div', null, 'wr-row');
-                const copy = node('div');
-                const title = node('h3', task.title);
-                title.append(node('span', label, 'wr-pill ' + status));
-                copy.append(title, node('p', kindName(task.kind) + ' · ' + task.minutes + ' 分钟 · 至少 ' + task.minWords + ' 词 · ' + when(task.startAt) + ' – ' + when(task.endAt)));
+                const row = node('div', null, 'wr-row wr-task-entry');
+                const copy = taskCopy(task);
                 const done = task.mine?.submitted;
-                if (done) copy.append(node('p', task.feedback ? '已批改 · 总分 ' + (task.feedback.overall ?? '-') : '已提交，等老师批改'));
-                const action = node('button', done ? (task.feedback ? '查看反馈' : '查看作文') : label === '未开始' ? '未开始' : label === '已结束' ? '已结束' : '开始写作', 'wr-btn');
+                const action = node('button', done ? (task.minWords === 0 ? '查看作业' : task.feedback ? '查看反馈' : '查看作文') : label === '未开始' ? '未开始' : label === '已结束' ? '已结束' : task.minWords ? '开始写作' : '开始作业', 'wr-btn');
                 action.type = 'button';
                 const blocked = !done && (label === '未开始' || label === '已结束');
                 action.disabled = blocked;
                 if (!blocked) action.onclick = () => openPaper(task.id, done);
-                row.append(copy, action);
+                const actions = node('div', null, 'wr-task-actions');
+                actions.append(...(task.minWords && task.feedback ? [docxButton(task.id)] : []), action);
+                row.append(copy, actions);
                 body.append(row);
             }
             return;
         }
 
         const chips = node('div', null, 'wr-tabs');
-        [['', '全部'], ['task1', '小作文'], ['task2', '大作文']].forEach(([value, label]) => {
+        [['', '全部'], ...(homeworkHub ? [['translation','句子翻译'],['general','通用作业']] : [['task1','小作文'],['task2','大作文']])].forEach(([value, label]) => {
             const chip = node('button', label, 'wr-tab' + (hubFilter === value ? ' active' : ''));
             chip.type = 'button';
             chip.onclick = () => { hubFilter = value; paintHub(); };
             chips.append(chip);
         });
         body.append(chips);
-        const rows = hubFilter ? history.filter(item => item.kind === hubFilter) : history;
-        if (!rows.length) { body.append(node('p', '还没有提交过的作文。', 'wr-empty')); return; }
+        const rows = history.filter(item => inGroup(item) && (!hubFilter || item.kind === hubFilter));
+        if (!rows.length) { body.append(node('p', homeworkHub ? '还没有提交过的作业。' : '还没有提交过的作文。', 'wr-empty')); return; }
         for (const item of rows) {
             const row = node('div', null, 'wr-row');
             const copy = node('div');
             copy.append(node('h3', item.title || kindName(item.kind)));
-            const score = item.feedback
+            const score = item.kind === 'translation' ? (translationResult(item) || '等待 AI 批改') : item.kind === 'general' ? (item.rating || '待评级') : item.feedback
                 ? (item.feedback.overall != null ? '总分 ' + item.feedback.overall : '已批改')
                 : '待批改';
-            copy.append(node('p', kindName(item.kind) + ' · ' + item.wordCount + ' 词 · ' + when(item.submittedAt) + ' · ' + score));
-            const open = node('button', item.feedback ? '查看反馈' : '查看作文', 'wr-btn');
+            copy.append(node('p', kindName(item.kind) + ' - ' + item.wordCount + ' 词 - ' + when(item.submittedAt) + ' - ' + score));
+            const open = node('button', ['translation','general'].includes(item.kind) ? '查看作业' : item.feedback ? '查看反馈' : '查看作文', 'wr-btn');
             open.type = 'button';
             open.onclick = () => openPaper(item.taskId, true);
-            row.append(copy, open);
+            row.append(copy, ...(!['translation','general'].includes(item.kind) && item.feedback ? [docxButton(item.taskId)] : []), open);
             body.append(row);
         }
     }
 
     /* ---------- paper ---------------------------------------------------- */
+    function docxButton(taskId) {
+        const button = node('button', '下载 Word', 'wr-btn');
+        button.type = 'button';
+        button.onclick = () => downloadDocx(taskId);
+        return button;
+    }
+    function downloadDocx(taskId) {
+        window.ieltsDownloadUrl('/api/writing/docx?task=' + encodeURIComponent(taskId));
+    }
     function openPaper(taskId, review) {
         if (review) {
             location.href = '/assets/generated/writing/writing-review.html?task=' + encodeURIComponent(taskId);
@@ -305,27 +354,46 @@
     }
 
     /* ---------- data ----------------------------------------------------- */
+    let refreshing = false;
+    let renderedState = '';
+    const taskRefreshPaused = () => document.hidden || Boolean(document.querySelector('#writing-sitting, #exam-sitting, #embedded-practice-overlay'));
     async function refresh() {
+        const accountId = window.IELTS_ACCOUNT?.id;
+        if (!accountId || refreshing || taskRefreshPaused()) return;
+        refreshing = true;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 12000);
         try {
             const [mineResponse, historyResponse] = await Promise.all([
-                fetch('/api/writing/mine', { headers: headers(), cache: 'no-store' }),
-                fetch('/api/writing/history', { headers: headers(), cache: 'no-store' })
+                fetch('/api/writing/mine', { headers: headers(), cache: 'no-store', signal: controller.signal }),
+                fetch('/api/writing/history', { headers: headers(), cache: 'no-store', signal: controller.signal })
             ]);
-            if (!mineResponse.ok || !historyResponse.ok) throw new Error('unavailable');
+            if (!mineResponse.ok || !historyResponse.ok) return;
             const mine = await mineResponse.json();
             const past = await historyResponse.json();
+            if (accountId !== window.IELTS_ACCOUNT?.id || taskRefreshPaused()) return;
             tasks = mine.tasks || [];
             history = past.items || [];
+            const state = JSON.stringify([accountId, tasks, history, tasks.map(phase)]);
+            if (state === renderedState) return;
+            renderedState = state;
             paintTasks();
             paintModule();
             if (hub && !hub.hidden) paintHub();
         } catch (_) {
-            tasksHost.hidden = true;
+            // Keep the last successful state during temporary network failures.
+        } finally {
+            clearTimeout(timeout);
+            refreshing = false;
         }
     }
 
     refresh();
-    setInterval(refresh, 60000);
+    setInterval(refresh, 15000);
+    addEventListener('focus', refresh);
+    addEventListener('pageshow', refresh);
+    addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
     const grid = document.getElementById('category-overview');
     if (grid) {

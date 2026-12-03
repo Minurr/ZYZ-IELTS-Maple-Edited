@@ -5,12 +5,12 @@
     const listenButton = node('button', '听力各题'); listenButton.id = 'navListeningPassage';
     $('navPassage').after(listenButton);
     const originalPassageClick = $('navPassage').onclick;
-    $('navPassage').onclick = () => {passageKind='reading';listenButton.classList.remove('active');originalPassageClick();};
-    listenButton.onclick = () => {passageKind='listening';openChart('passage');$('navPassage').classList.remove('active');listenButton.classList.add('active');$('title').textContent='听力各题';};
+    $('navPassage').onclick = () => {passageKind='reading';$('passageSearch').value='';listenButton.classList.remove('active');originalPassageClick();};
+    listenButton.onclick = () => {passageKind='listening';$('passageSearch').value='';openChart('passage');$('navPassage').classList.remove('active');listenButton.classList.add('active');$('title').textContent='听力各题';};
     for(const id of ['overview','navReadingTypes','navListeningTypes'])$(id)?.addEventListener('click',()=>listenButton.classList.remove('active'));
     const cache = new Map();
     const style = node('style');
-    style.textContent = '#chartBoard.grade-charts{display:block}.grade-charts>section{margin:24px 0}.grade-charts h2{margin-bottom:12px}.grade-chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:12px;align-items:start}.acc-openable{cursor:pointer}.acc-openable:hover,.acc-openable:focus-visible{border-color:var(--green)}#classMistakeDialog{width:min(920px,calc(100vw - 24px));border:0;border-radius:12px;padding:0;color:var(--ink)}#classMistakeDialog::backdrop{background:#143d3366}#classMistakeDialog header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}#classMistakeDialog h2{margin:0;font-size:17px}#classMistakeDialog [data-body]{max-height:72vh;overflow:auto}#classMistakeDialog table{width:100%;border-collapse:collapse;font-size:14px}#classMistakeDialog th,#classMistakeDialog td{padding:8px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}#classMistakeDialog th{position:sticky;top:0;background:#f2f6f3;font-size:12px;color:var(--muted)}#classMistakeDialog td:first-child,#classMistakeDialog .mistake-score{white-space:nowrap;font-variant-numeric:tabular-nums}#classMistakeDialog tr.low td{background:#fff6f5}#classMistakeDialog b{font-weight:650}';
+    style.textContent = '#passageSearch{width:min(240px,42vw)}#chartBoard.grade-charts{display:block}.grade-charts>section{margin:24px 0}.grade-charts h2{margin-bottom:12px}.grade-chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:12px;align-items:start}.acc-openable{cursor:pointer}.acc-openable:hover,.acc-openable:focus-visible{border-color:var(--green)}#classMistakeDialog{width:min(920px,calc(100vw - 24px));border:0;border-radius:12px;padding:0;color:var(--ink)}#classMistakeDialog::backdrop{background:#143d3366}#classMistakeDialog header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}#classMistakeDialog h2{margin:0;font-size:17px}#classMistakeDialog [data-body]{max-height:72vh;overflow:auto}#classMistakeDialog table{width:100%;border-collapse:collapse;font-size:14px}#classMistakeDialog th,#classMistakeDialog td{padding:8px 12px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}#classMistakeDialog th{position:sticky;top:0;background:#f2f6f3;font-size:12px;color:var(--muted)}#classMistakeDialog td:first-child,#classMistakeDialog .mistake-score{white-space:nowrap;font-variant-numeric:tabular-nums}#classMistakeDialog tr.low td{background:#fff6f5}#classMistakeDialog b{font-weight:650}';
     document.head.append(style);
     function passages() {
         const unique = new Map();
@@ -27,8 +27,23 @@
         const board = $('chartBoard'); board.classList.add('grade-charts'); board.replaceChildren();
         if (chartMode === 'passage') {
             const list = passages(), pick = $('passagePick'), previous = pick.value;
-            pick.replaceChildren(...list.map(item => { const option = node('option', item.title + ' · ' + item.attempts + ' 次'); option.value = item.id; return option; }));
-            if (list.some(item => item.id === previous)) pick.value = previous;
+            const query = ($('passageSearch').value || '').trim().toLowerCase();
+            const matched = list.filter(item => !query || (item.title + ' ' + item.id).toLowerCase().includes(query));
+            const selected = list.find(item => item.id === previous);
+            const shown = selected && !matched.some(item => item.id === selected.id) ? [selected, ...matched] : matched;
+            pick.replaceChildren(...shown.map(item => {
+                const option = node('option', item.title + ' · ' + item.attempts + ' 次');
+                option.value = item.id;
+                option.hidden = Boolean(query && selected && item.id === selected.id && !matched.some(match => match.id === item.id));
+                return option;
+            }));
+            if (!matched.length) {
+                const empty = node('option', query ? '没有匹配的篇目' : '当前范围没有篇目');
+                empty.disabled = true;
+                pick.append(empty);
+            }
+            if (shown.some(item => item.id === previous)) pick.value = previous;
+            else if (matched[0]) pick.value = matched[0].id;
             if (!list.length) { board.append(node('div', '当前时间范围暂无'+(passageKind==='listening'?'听力':'阅读')+'逐题记录', 'empty')); return; }
         }
         datasets.forEach((data, index) => {
@@ -64,7 +79,7 @@
         if (!chartMode) return;
         const seq = ++sequence; applyChartView();
         const school = $('schoolFilter').value;
-        if (school && school !== 'sample_school') { $('chartBoard').replaceChildren(); $('classChartNote').textContent = '年级与班级统计适用于 示例学校，请切换到全部学校或 示例学校。'; return; }
+        if (school && school !== 'sample_school') { $('chartBoard').replaceChildren(); $('classChartNote').textContent = '年级与班级统计适用于 Sample School，请切换到全部学校或 Sample School。'; return; }
         $('classChartNote').textContent = '正在加载各年级、各班正确率…'; $('chartBoard').replaceChildren();
         const days = $('range').value || '0';
         try {
@@ -80,7 +95,7 @@
             const result = await cached.promise;
             if (seq !== sequence || !chartMode) return;
             datasets = result; classChartData = { allGrades: true };
-            $('classChartNote').textContent = '0% 的练习不计入总正确率。' + (chartMode === 'passage' ? '点班级查看错选项，每人取最近一次作答。' : '');
+            $('classChartNote').textContent = '';
             paintCurrentChart();
         } catch (error) { if (seq === sequence && chartMode) $('classChartNote').textContent = (error.message || '加载失败') + '，请点击刷新重试。'; }
     };
@@ -131,4 +146,5 @@
         dialog.showModal();
     }
     $('refresh').addEventListener('click', () => cache.clear());
+    $('passageSearch').addEventListener('input', () => { if (chartMode === 'passage') paintCurrentChart(); });
 })();

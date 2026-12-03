@@ -366,38 +366,51 @@
 
     function wrapHighlightRange(range, span) {
         if (!range || range.collapsed || !span) return null;
-        try {
-            range.surroundContents(span);
-            return span;
-        } catch (_) {}
-        const fragment = range.extractContents();
-        const skip = { INPUT: 1, BUTTON: 1, SELECT: 1, TEXTAREA: 1, AUDIO: 1, IMG: 1, SVG: 1 };
-        let first = null;
-        function convert(node) {
-            if (node.nodeType === 3) {
-                if (!node.nodeValue) return null;
-                const mark = span.cloneNode(false);
-                mark.textContent = node.nodeValue;
-                if (!first) first = mark;
-                return mark;
-            }
-            if (node.nodeType === 1) {
-                if (skip[node.tagName]) return node;
-                const clone = node.cloneNode(false);
-                Array.from(node.childNodes).forEach((child) => {
-                    const next = convert(child);
-                    if (next) clone.appendChild(next);
-                });
-                return clone;
-            }
-            return null;
+        const root = range.commonAncestorContainer;
+        const document = root.ownerDocument;
+        const nodes = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        if (root.nodeType === Node.TEXT_NODE) nodes.push(root);
+        else while (walker.nextNode()) nodes.push(walker.currentNode);
+        const segments = [];
+        for (const node of nodes) {
+            if (!range.intersectsNode(node) || !node.nodeValue.trim()) continue;
+            if (node.parentElement?.closest('button, input, select, textarea, script, style, svg, audio, video')) continue;
+            const start = node === range.startContainer ? range.startOffset : 0;
+            const end = node === range.endContainer ? range.endOffset : node.length;
+            if (end > start) segments.push({ node, start, end });
         }
-        const out = document.createDocumentFragment();
-        Array.from(fragment.childNodes).forEach((child) => {
-            const next = convert(child);
-            if (next) out.appendChild(next);
-        });
-        range.insertNode(out.childNodes.length ? out : fragment);
+        // A mark must not split an anonymous flex/grid text item into separate items.
+        const parents = new Set(segments.map(segment => segment.node.parentElement));
+        for (const parent of parents) {
+            if (!parent) continue;
+            const display = document.defaultView.getComputedStyle(parent).display;
+            if (!['flex', 'inline-flex', 'grid', 'inline-grid'].includes(display)) continue;
+            let textContainer = null;
+            for (const child of Array.from(parent.childNodes)) {
+                const inline = child.nodeType === Node.TEXT_NODE ||
+                    (child.nodeType === Node.ELEMENT_NODE &&
+                     !child.matches('input, button, select, textarea, img, svg') &&
+                     document.defaultView.getComputedStyle(child).display === 'inline');
+                if (!inline) { textContainer = null; continue; }
+                if (!textContainer) {
+                    textContainer = document.createElement('span');
+                    textContainer.style.minWidth = '0';
+                    parent.insertBefore(textContainer, child);
+                }
+                textContainer.appendChild(child);
+            }
+        }
+        let first = null;
+        // Wrap text in place so controls, event handlers and layout containers keep their identity.
+        for (const { node, start, end } of segments) {
+            const textRange = document.createRange();
+            textRange.setStart(node, start);
+            textRange.setEnd(node, end);
+            const mark = span.cloneNode(false);
+            textRange.surroundContents(mark);
+            if (!first) first = mark;
+        }
         return first;
     }
 

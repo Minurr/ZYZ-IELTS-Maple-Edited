@@ -183,7 +183,7 @@
 
     function calculateSummary(records) {
         var normalized = ensureArray(records);
-        var totalPracticed = normalized.length;
+        var totalPracticed = normalized.reduce((total, record) => total + (window.countPracticePassages?.(record) || 1), 0);
         var totalScore = 0;
         var totalMinutes = 0;
         var uniqueDates = [];
@@ -203,7 +203,7 @@
             }
         }
 
-        var avgScore = totalPracticed > 0 ? totalScore / totalPracticed : 0;
+        var avgScore = normalized.length > 0 ? totalScore / normalized.length : 0;
         var streak = calculateStreak(uniqueDates);
 
         return {
@@ -513,7 +513,7 @@
         var range = practiceTrendRangeByKey[this.rangeKey] || practiceTrendRangeByKey.recent10;
         var points = this._selectPoints(range);
         this._setText('rangeLabel', range.label);
-        this._setText('count', String(points.length));
+        this._setText('count', String(points.reduce((total, point) => total + point.passages, 0)));
         this._setText('average', this._formatAverage(points));
         this._syncOptionState();
 
@@ -622,6 +622,7 @@
                 return {
                     timestamp: timestamp,
                     order: index,
+                    passages: window.countPracticePassages?.(record) || 1,
                     value: Math.max(0, Math.min(100, value))
                 };
             })
@@ -2555,7 +2556,7 @@
             createNode('a', {
                 href: '#',
                 className: 'practice-record-title',
-                dataset: { recordAction: 'details', recordId: recordId }
+                dataset: { recordAction: 'details', recordId: recordId, ...(record.publishedSuiteRecords ? {publishedSuiteRecords: JSON.stringify(record.publishedSuiteRecords)} : {}) }
             }, [
                 createNode('strong', null, record && (record.title || record.examTitle || (record.metadata && record.metadata.examTitle)) || '无标题')
             ]),
@@ -2579,7 +2580,7 @@
         ]);
 
         var actions = null;
-        if (!bulkDeleteMode) {
+        if (!bulkDeleteMode && !record.publishedSuiteRecords) {
             actions = createNode('div', { className: 'record-actions-container' }, [
                 createNode('button', {
                     type: 'button',

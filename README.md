@@ -5,7 +5,7 @@
 [![GitHub Forks](https://img.shields.io/github/forks/Minurr/ZYZ-IELTS-Maple-Edited?label=Forks)](https://github.com/Minurr/ZYZ-IELTS-Maple-Edited/forks)
 [![Last commit](https://img.shields.io/github/last-commit/Minurr/ZYZ-IELTS-Maple-Edited?label=Last%20commit)](https://github.com/Minurr/ZYZ-IELTS-Maple-Edited/commits/main/)
 
-基于 [IELTS-practice](https://github.com/sallowayma-git/IELTS-practice) 修改的自部署雅思练习网站。项目将阅读、听力练习与个人学习记录整合到同一网站，教师可发布阅读与听力考试、布置写作并逐篇批改，学生可通过精读、精听和写作反馈复盘。
+基于 [IELTS-practice](https://github.com/sallowayma-git/IELTS-practice) 修改的自部署雅思练习网站。学生可练习阅读和听力并回放作答，教师可发布班级考试、写作、句子翻译和通用作业。
 
 > 本仓库发布程序源码。题目、文章、音频、PDF、翻译数据、真实用户数据库和部署密钥需要由部署者自行准备，未包含在仓库中。
 
@@ -15,7 +15,8 @@
 | --- | --- |
 | 阅读与听力 | 按分类浏览题库、筛选题目、作答、提交批改、查看结果和历史练习 |
 | 写作 | 发布班级或个人任务、保存作文草稿、教师批注与分项评分、查看反馈 |
-| 套题与考试 | 听力从 Part 1–4 各抽一篇，按顺序交卷并查看整套结果，教师按年级与班级发布限时考试并查看交卷情况 |
+| 作业 | 教师可逐句设置中文题目和参考译文，也可发布带图的通用作业。学生逐句提交译文，配置 AI 后自动批改，教师给出 A–E 评级并查看逐句正确率 |
+| 套题与考试 | 阅读和听力套题在练习记录中合并显示，统计按实际完成篇数计算。教师可按班级发布限时考试，从学生名单查看各篇作答并进入回放 |
 | 精读 | 划词查词、生词收录、文章高光与笔记、题目分屏和历史作答查看 |
 | 精听 | 原文划词、变速播放、A–B 复听、时间轴和生词管理 |
 | 个人数据 | 账号注册登录，按用户独立保存作答、正确率、笔记和生词 |
@@ -46,7 +47,8 @@
 ### 开发演进摘要
 
 - **练习闭环**：完善拖拽落点反馈、提交与退出确认、套题成绩换算，以及保存成功后的结果查看。
-- **教师与考试**：增加只读作答回放、阅读与听力逐题统计、班级考试发布和仅针对该场考试的数据图。
+- **教师与考试**：教师可在考试开始前修改题目，在学生开始作答前修改作业和作文。练习记录支持套题回放，教师可分别查看阅读与听力的题型错题分布。
+- **提交与练习记录**：套题支持草稿恢复和提交重试，练习记录、教师统计和周榜按实际完成篇数计算。填空可用 `colour|color` 配置多个可接受答案。
 - **精读与精听**：精读加入长句笔记与题目分屏；精听加入逐句时间轴校准、原文译文、划词词典和账号独立的生词管理。
 - **线上运行**：完善加载状态、诊断信息与健康检查，优化服务进程和 SQLite 等待设置，减少慢加载与重复提交造成的困扰。
 
@@ -78,7 +80,7 @@ git clone https://github.com/Minurr/ZYZ-IELTS-Maple-Edited.git
 cd ZYZ-IELTS-Maple-Edited
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install Flask
+python -m pip install Flask Pillow
 
 export IELTS_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
 export IELTS_ACCESS_PASSWORD="请设置自己的访问密码"
@@ -106,6 +108,9 @@ python -m flask --app app run --host 127.0.0.1 --port 8000
 | `IELTS_ADMIN_ID` / `IELTS_ADMIN_IDS` | 可选，授予指定账号教师及维护权限 |
 | `IELTS_TEACHER_AUTH_IDS` | 可进入 `/admin/auth` 的授权人账号 ID，以逗号分隔，默认无人可进入 |
 | `IELTS_SITE_OWNER_ID` | 可选，指定站长账号 ID |
+| `IELTS_NGINX_STATUS_URL` | 可选，在健康页显示 Nginx 连接统计时使用，指向部署者配置的本机状态接口 |
+| `DEEPSEEK_API_KEY` | 可选，在服务端配置翻译作业自动批改和作文语法批改 |
+| `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL` | 可选，自定义 AI 服务地址和模型 |
 
 账号 ID 由系统注册时生成。不要把真实账号 ID、密码或数据库写入公开仓库。
 
@@ -113,15 +118,16 @@ python -m flask --app app run --host 127.0.0.1 --port 8000
 
 1. 将授权人的账号 ID 写入服务端环境变量 `IELTS_TEACHER_AUTH_IDS`，重新加载应用后生效。
 2. 授权人登录后打开 `/admin/auth`，勾选一个或多个英语部（`English Dept.`）账号，输入自己的登录密码并提交。系统会重新核对所选账号资格，整批通过后授予教师工作台访问权限。
-3. 教师从 `/admindata` 发布考试、布置写作及批改。维护人员在 `/usedata` 查看操作时间、操作人、对象和处理结果，包括授权、发布、撤回、删除及批改操作。
+3. 教师从 `/admindata` 发布考试、作文与作业。设置了负责班级的教师可查看和发布对应班级的任务，未设置负责班级的教师可查看全部班级任务。
+4. 站长可在 `/usage` 管理教师负责班级，并在 `/usedata` 查看授权、发布、撤回、删除及批改等操作记录。
 
 ## 部署与题库
 
-生产环境可在仓库根目录运行 `gunicorn --chdir server --bind 127.0.0.1:8000 app:app`，并在 Nginx 中配置 HTTPS、静态文件和到 Gunicorn 的反向代理。请根据自己的服务器和并发需求调整进程数与资源限制。
+生产环境安装 Gunicorn 后，可在仓库根目录运行 `gunicorn --chdir server --bind 127.0.0.1:8000 app:app`，并在 Nginx 中配置 HTTPS、静态文件和到 Gunicorn 的反向代理。请根据自己的服务器和并发需求调整进程数与资源限制。
 
 本仓库没有发布阅读与听力题源。`ReadingPractice/`、`ListeningPractice/`、题库索引、音频、PDF 和翻译数据需要由部署者依据自身授权单独准备。导入听力录音时请核对实际容器格式。对于含 MP3 音轨的 QuickTime 文件，可以无损重新封装为标准 MP3，再更新题页引用，以改善 Safari 的播放兼容性。
 
-代码中的示例学校仅用于展示注册与班级统计流程，可按部署场景修改。
+仓库提供空白的阅读和听力清单，干净检出后即可构建前端。接入题库时，请替换清单并重新构建。本项目使用示例学校展示注册与班级统计流程，部署时可更换学校名称及隐私说明。
 
 ## 数据与安全
 

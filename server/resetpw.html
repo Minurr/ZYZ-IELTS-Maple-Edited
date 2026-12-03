@@ -3,33 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>重置密码 · IELTS Atlas</title>
+<title>重置密码 · IELTS Practice</title>
 <style>
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f3f5f1;color:#19362c;font:16px system-ui,sans-serif;padding:24px}
-main{width:100%;max-width:430px;background:white;padding:40px;border-radius:22px;box-shadow:0 16px 70px #19362c12}
-h1{font-size:30px;margin:0 0 8px}p{color:#6a7770;line-height:1.7;font-size:14px;margin:0}
-label{display:block;margin:20px 0 7px;font-size:14px}
-input{width:100%;padding:13px;border:1px solid #d4ddd5;border-radius:9px;font:inherit}
-input:focus{outline:2px solid #65987c}
-button{cursor:pointer;width:100%;padding:14px;border:0;border-radius:9px;background:#245940;color:white;font:inherit;margin-top:24px}
-button:disabled{opacity:.6}
-#error{color:#b33434;min-height:22px;margin:16px 0 0}
-#ok{color:#245940;min-height:22px;margin:16px 0 0}
-[hidden]{display:none!important}
+*{box-sizing:border-box}body{margin:0;background:#f5f6f8;color:#202124;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+.topbar{height:60px;background:#fff;border-bottom:1px solid #ddd;display:flex;align-items:center;justify-content:space-between;padding:0 32px}.brand{font-size:17px;font-weight:600}.topbar a{color:#454b54;text-decoration:none}.topbar a:hover{text-decoration:underline}
+main{width:calc(100% - 32px);max-width:480px;margin:64px auto;background:#fff;border:1px solid #dcdfe6;border-radius:4px;padding:32px}
+h1{font-size:24px;line-height:1.4;margin:0 0 8px;font-weight:600}p{color:#606770;margin:0;line-height:1.7}.heading{padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid #ebecef}
+.steps{display:flex;gap:24px;margin:0 0 24px;color:#737984;font-size:13px}.steps .current{color:#202124;font-weight:600}
+label{display:block;margin:18px 0 6px;font-weight:500}input{display:block;width:100%;height:42px;padding:8px 11px;border:1px solid #bfc5ce;border-radius:3px;color:#202124;background:#fff;font:inherit}input:focus{outline:2px solid #a3c5f5;outline-offset:1px;border-color:#2463ad}
+button{cursor:pointer;width:100%;min-height:42px;padding:9px 16px;border:1px solid #205a9e;border-radius:3px;background:#2463ad;color:#fff;font:inherit;font-weight:500;margin-top:24px}button:hover{background:#1e5595}button:disabled{opacity:.6;cursor:wait}
+#error,#gate-error{color:#b42318;margin-top:12px}#ok{color:#23633d;margin-top:12px}#error:empty,#gate-error:empty,#ok:empty{display:none}.footnote{margin-top:24px;padding-top:18px;border-top:1px solid #ebecef;font-size:12px;color:#737984}
+[hidden]{display:none!important}@media(max-width:520px){.topbar{padding:0 20px}main{margin:28px auto;padding:24px}}
 </style>
 </head>
 <body>
+<header class="topbar"><span class="brand">IELTS Practice</span><a href="/login">返回登录</a></header>
 <main>
-<h1>重置密码</h1>
-<p id="intro">先验证维护账号，再为指定用户设置新密码。</p>
+<div class="heading"><h1>重置密码</h1>
+<p id="intro">先验证维护账号，再为指定用户设置新密码。</p></div>
+<div class="steps" aria-label="操作步骤"><span id="step-one" class="current">1. 验证维护账号</span><span id="step-two">2. 设置新密码</span></div>
 
 <form id="gate">
-<label for="gate-user">用户名</label>
+<label for="gate-user">维护账号</label>
 <input id="gate-user" autocomplete="username" maxlength="80" required>
-<label for="gate-password">密码</label>
+<label for="gate-password">维护密码</label>
 <input id="gate-password" type="password" autocomplete="current-password" maxlength="128" required>
 <p id="gate-error" role="alert"></p>
-<button id="gate-submit" type="submit">进入</button>
+<button id="gate-submit" type="submit">验证并继续</button>
 </form>
 
 <form id="reset" hidden>
@@ -43,6 +43,7 @@ button:disabled{opacity:.6}
 <p id="ok" role="status"></p>
 <button id="submit" type="submit">重置密码</button>
 </form>
+<p class="footnote">重置后，该用户需要使用新密码重新登录。</p>
 </main>
 <script>
 const el = id => document.getElementById(id);
@@ -55,21 +56,27 @@ async function post(url, body) {
 el('gate').onsubmit = async event => {
     event.preventDefault();
     el('gate-submit').disabled = true;
+    el('gate-submit').textContent = '验证中…';
     el('gate-error').textContent = '';
     try {
         await post('/api/resetpw/auth', {username: el('gate-user').value, password: el('gate-password').value});
         el('gate').hidden = true;
         el('reset').hidden = false;
+        el('step-one').classList.remove('current');
+        el('step-two').classList.add('current');
+        el('username').focus();
         el('intro').textContent = '输入账号和新密码。重置后该账号需要重新登录。';
     } catch (error) {
         el('gate-error').textContent = error.message;
     } finally {
         el('gate-submit').disabled = false;
+        el('gate-submit').textContent = '验证并继续';
     }
 };
 el('reset').onsubmit = async event => {
     event.preventDefault();
     el('submit').disabled = true;
+    el('submit').textContent = '重置中…';
     el('error').textContent = '';
     el('ok').textContent = '';
     try {
@@ -85,6 +92,7 @@ el('reset').onsubmit = async event => {
         el('error').textContent = error.message;
     } finally {
         el('submit').disabled = false;
+        el('submit').textContent = '重置密码';
     }
 };
 </script>

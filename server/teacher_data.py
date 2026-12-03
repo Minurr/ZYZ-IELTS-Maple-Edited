@@ -22,10 +22,15 @@ def day(record):
         except (ValueError,TypeError,OverflowError,OSError): pass
     return None
 
-def aggregate(records):
-    daily={};errors={};total=correct=duration=accuracy_total=accuracy_correct=0; distribution=[0]*5
+def aggregate(records, listening_flags=None, listening_types=None):
+    daily={};errors={};errors_by_type={'reading':{},'listening':{}};total=correct=duration=accuracy_total=accuracy_correct=0; distribution=[0]*5
     by_type={kind:dict(records=0,totalQuestions=0,correctAnswers=0,accuracyTotalQuestions=0) for kind in ('reading','listening')}
+    practice_count=0
     for r in records:
+        entries = r.get('suiteEntrySummaries') or r.get('suiteEntries')
+        count = sum(isinstance(entry, dict) for entry in entries) if isinstance(entries, list) else 0
+        count = count or 1
+        practice_count+=count
         q=number(r.get('totalQuestions')); c=min(q,number(r.get('correctAnswers')));sec=number(r.get('duration'))
         total+=q;correct+=c;duration+=sec
         if c>0: accuracy_total+=q;accuracy_correct+=c
@@ -35,27 +40,41 @@ def aggregate(records):
         if not raw_type:
             raw_type=str(r.get('examId') or r.get('exam_id') or '').lower()
         kind='listening' if 'listen' in raw_type or '听力' in raw_type else 'reading'
-        typed=by_type[kind];typed['records']+=1;typed['totalQuestions']+=q;typed['correctAnswers']+=c
+        typed=by_type[kind];typed['records']+=count;typed['totalQuestions']+=q;typed['correctAnswers']+=c
         if c>0: typed['accuracyTotalQuestions']+=q
         bucket=min(4,int(c/q*5)) if q else None
         if bucket is not None: distribution[bucket]+=1
         d=day(r)
         if d:
             row=daily.setdefault(d,dict(date=d,records=0,totalQuestions=0,correctAnswers=0,accuracyTotalQuestions=0,duration=0,distribution=[0]*5,errors={}))
-            row['records']+=1;row['totalQuestions']+=q;row['correctAnswers']+=c;row['duration']+=sec
+            row['records']+=count;row['totalQuestions']+=q;row['correctAnswers']+=c;row['duration']+=sec
             if c>0: row['accuracyTotalQuestions']+=q
             typed_day=row.setdefault('byType',{name:dict(records=0,totalQuestions=0,correctAnswers=0,accuracyTotalQuestions=0) for name in ('reading','listening')})[kind]
-            typed_day['records']+=1;typed_day['totalQuestions']+=q;typed_day['correctAnswers']+=c
+            typed_day['records']+=count;typed_day['totalQuestions']+=q;typed_day['correctAnswers']+=c
             if c>0: typed_day['accuracyTotalQuestions']+=q
         if d and bucket is not None: row['distribution'][bucket]+=1
         counts=r.get('questionTypeErrorCounts')
+        if kind == 'listening' and not counts and listening_flags:
+            flags = listening_flags.get(str(r.get('id') or ''), {})
+            types = (listening_types or {}).get(r.get('examId'), {})
+            counts = {}
+            for question_id, flag in flags.items():
+                if not _flag_ok(flag):
+                    label = types.get(_qkey(question_id), '未标注题型')
+                    counts[label] = counts.get(label, 0) + 1
         if isinstance(counts,dict):
             for k,v in counts.items():
-                errors[str(k)]=errors.get(str(k),0)+number(v)
-                if d: row['errors'][str(k)]=row['errors'].get(str(k),0)+number(v)
-    return dict(records=len(records),totalQuestions=total,correctAnswers=correct,accuracyTotalQuestions=accuracy_total,duration=duration,
+                count=number(v)
+                errors[str(k)]=errors.get(str(k),0)+count
+                typed_errors=errors_by_type[kind]
+                typed_errors[str(k)]=typed_errors.get(str(k),0)+count
+                if d:
+                    row['errors'][str(k)]=row['errors'].get(str(k),0)+count
+                    daily_errors=row.setdefault('errorsByType', {}).setdefault(kind, {})
+                    daily_errors[str(k)]=daily_errors.get(str(k),0)+count
+    return dict(records=practice_count,totalQuestions=total,correctAnswers=correct,accuracyTotalQuestions=accuracy_total,duration=duration,
                 accuracy=round(accuracy_correct/accuracy_total*100,1) if accuracy_total else None,
-                daily=sorted(daily.values(),key=lambda x:x['date']),errors=errors,byType=by_type,
+                daily=sorted(daily.values(),key=lambda x:x['date']),errors=errors,errorsByType=errors_by_type,byType=by_type,
                 lastPractice=max(daily,default=None),distribution=distribution)
 
 TYPE_NAMES={

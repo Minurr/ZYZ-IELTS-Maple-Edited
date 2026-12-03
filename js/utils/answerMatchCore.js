@@ -119,6 +119,15 @@
     }
 
     function compareAnswers(userAnswer, correctAnswer) {
+        // Pipes in an answer key separate alternatives, not required choices.
+        if (typeof correctAnswer === 'string' && correctAnswer.includes('|')) {
+            return correctAnswer.split('|').some((choice) =>
+                choice.trim() && compareAnswers(userAnswer, choice) === true);
+        }
+        if (Array.isArray(correctAnswer) && splitAnswerTokens(userAnswer).length === 1
+            && correctAnswer.some((choice) => typeof choice === 'string' && choice.includes('|'))) {
+            return correctAnswer.some((choice) => compareAnswers(userAnswer, choice) === true);
+        }
         const expected = splitAnswerTokens(correctAnswer);
         let actual = splitAnswerTokens(userAnswer);
 

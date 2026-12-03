@@ -211,7 +211,6 @@ const bundles = {
         'js/data/v2/readingViewCache.js',
         'js/data/v2/appData.js',
         'js/utils/practiceTimerPreferences.js',
-        'js/listeningSharedShell.js',
         'js/listeningUnifiedWrapper.js'
     ],
     'js/bundles/vocabulary.bundle.js': [
@@ -246,6 +245,14 @@ const bundles = {
 function readSource(relativePath) {
     const absolutePath = path.join(root, relativePath);
     if (!fs.existsSync(absolutePath)) {
+        if (relativePath === 'assets/wordlists/ielts_core.bundle.js') {
+            return '// Optional vocabulary data is supplied by the deployment.\n';
+        }
+        if (relativePath === 'assets/generated/reading-explanations/manifest.js'
+            || relativePath === 'assets/images/favicon.svg'
+            || relativePath === 'assets/images/logo.svg') {
+            return '\n';
+        }
         throw new Error(`Missing bundle input: ${relativePath}`);
     }
     return fs.readFileSync(absolutePath, 'utf8')

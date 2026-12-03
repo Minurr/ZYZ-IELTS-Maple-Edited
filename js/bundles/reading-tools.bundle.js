@@ -1088,15 +1088,17 @@
                 if (references.length) node.setAttribute(name, references.join(' '));
                 else node.removeAttribute(name);
             });
-            // Drop practice drag/drop hooks but retain the surrounding layout.
-            ['dropzone', 'match-dropzone', 'paragraph-dropzone', 'drop-target-summary'].forEach(className => {
-                if (!node.classList.contains(className)) return;
-                node.classList.remove(className);
+            // Keep an empty answer slot inline. A block-level drop box was forcing a line break before every question.
+            const dropClasses = ['dropzone', 'match-dropzone', 'paragraph-dropzone', 'drop-target-summary'];
+            if (dropClasses.some(className => node.classList.contains(className))) {
+                dropClasses.forEach(className => node.classList.remove(className));
                 if (!node.textContent.trim()) {
-                    node.textContent = '________';
-                    node.classList.add('vocab-answer-blank');
+                    const blank = document.createElement('span');
+                    blank.className = 'vocab-answer-blank';
+                    blank.textContent = '________';
+                    node.replaceWith(blank);
                 }
-            });
+            }
             ['drag-item', 'draggable-word', 'card'].forEach(className => {
                 if (node.classList.contains(className)) {
                     node.classList.remove(className);
@@ -1137,9 +1139,11 @@
             control.replaceWith(replacement);
         });
         content.querySelectorAll('label, form, fieldset, legend, a').forEach(node => {
-            const replacement = document.createElement(['FORM', 'FIELDSET'].includes(node.tagName) ? 'div' : 'span');
+            const choice = node.tagName === 'LABEL' && node.querySelector('input, .vocab-answer-blank');
+            const replacement = document.createElement(['FORM', 'FIELDSET'].includes(node.tagName) || choice ? 'div' : 'span');
             for (const attribute of [...node.attributes]) replacement.setAttribute(attribute.name, attribute.value);
             replacement.append(...node.childNodes);
+            if (choice) replacement.classList.add('vocab-question-option');
             node.replaceWith(replacement);
         });
         questionIds.forEach((id,node) => { if (content.contains(node)) node.dataset.readerQuestion = id; });
@@ -1330,7 +1334,6 @@
                                     </div>
                                 </div>
                                 <div class="vocab-modal-header-actions">
-                                    <button type="button" class="shui-glass-btn vocab-modal-bookshelf-btn" id="vocab-modal-bookshelf-btn" title="查看阅读书架">书架</button>
                                     <button type="button" class="vocab-modal-close" id="vocab-modal-close" title="关闭">×</button>
                                 </div>
                             </div>

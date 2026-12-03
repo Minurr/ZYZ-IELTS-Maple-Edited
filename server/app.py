@@ -20,7 +20,7 @@ from contextlib import contextmanager
 
 from datetime import datetime, timedelta, timezone
 
-from teacher_data import aggregate, day
+from teacher_data import aggregate, day, detail_index, load_listening_type_map
 
 from name_policy import blocked_display_text
 
@@ -38,7 +38,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 ROOT = Path(__file__).resolve().parent.parent
 
-DATA = Path(os.environ.get("IELTS_DATA", "/var/lib/ielts"))
+DATA = Path(os.environ.get("IELTS_DATA", "data"))
 
 DATA.mkdir(parents=True, exist_ok=True)
 
@@ -106,6 +106,10 @@ with db() as con:
 
     """)
 
+with db() as con:
+    if "created" not in {row[1] for row in con.execute("PRAGMA table_info(users)")}:
+        con.execute("ALTER TABLE users ADD COLUMN created INTEGER NOT NULL DEFAULT 0")
+
 
 
 
@@ -118,13 +122,13 @@ def school_profile(body):
 
         grade, classroom = body.get('grade'), body.get('className')
 
-        if grade in ('Pre', 'English Dept.'): return school, '示例学校（sample_school）', grade, ''
+        if grade in ('Pre', 'English Dept.'): return school, '示例学校', grade, ''
 
         if grade not in ('Pre', 'G10', 'G11', 'G12', 'English Dept.') or not isinstance(classroom, str) or classroom not in tuple(str(i) for i in range(1, 10)):
 
             raise ValueError('请选择年级和班级（1～9 班）')
 
-        return school, '示例学校（sample_school）', grade, classroom
+        return school, '示例学校', grade, classroom
 
     if school == 'other':
         raise ValueError('自定义学校已关闭，请选择示例学校')
@@ -267,17 +271,19 @@ def protect():
 
         origin = request.headers.get("Origin")
 
-        expected = os.environ.get("IELTS_ORIGIN", "")
+        expected = os.environ.get("IELTS_ORIGIN", "http://127.0.0.1:8000")
 
-        if origin != expected or not request.is_json:
+        form_download = request.method == "POST" and request.path == "/api/admin/writing/docx" and (request.content_type or "").startswith("application/x-www-form-urlencoded")
+
+        if origin != expected or (not request.is_json and not form_download):
 
             return jsonify(error="请求来源无效，请刷新页面"), 403
 
-        if not isinstance(request.get_json(silent=True), dict):
+        if not form_download and not isinstance(request.get_json(silent=True), dict):
 
             return jsonify(error="请求格式无效"), 400
 
-    if request.path in ("/health", "/api/health", "/login", "/resetpw", "/api/access", "/api/status", "/api/register", "/api/login", "/api/resetpw", "/api/resetpw/auth"):
+    if request.path in ("/health", "/api/health", "/login", "/api/access", "/api/status", "/api/register", "/api/login", "/api/register-challenge", "/resetpw", "/api/resetpw", "/api/resetpw/auth"):
 
         return None
 
@@ -291,11 +297,13 @@ def protect():
 
         return (jsonify(error="请先登录"), 401) if request.path.startswith("/api/") else redirect("/login")
 
-    if request.method == 'GET' and request.path in ('/', '/index.html', '/adminset', '/admindata', '/usedata') and not current.get('school'):
+    if request.method == 'GET' and request.path in ('/', '/index.html', '/teacher', '/teacher_new', '/admindata', '/usedata') and not current.get('school'):
 
         return redirect('/complete-profile')
 
-    if request.path.startswith("/api/") and request.headers.get("X-IELTS-User") != current["id"]:
+    claimed = request.headers.get("X-IELTS-User") or request.args.get("user")
+
+    if request.path.startswith("/api/") and claimed != current["id"]:
 
         return jsonify(error="账号已切换，请刷新此页面"), 409
 
@@ -319,7 +327,7 @@ def headers(response):
 
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
 
-    if request.path.startswith("/api/") and "gzip" in request.headers.get("Accept-Encoding", ""):
+    if request.path.startswith("/api/") and "gzip" in request.headers.get("Accept-Encoding", "") and "attachment" not in response.headers.get("Content-Disposition", ""):
 
         raw = response.get_data()
 
@@ -341,75 +349,20 @@ def headers(response):
 
 def login_page():
 
-    return send_from_directory(ROOT / "server", "login.html")
-
-
-
-RESET_USER = os.environ.get('IELTS_RESET_USER', '')
-RESET_PASSWORD = os.environ.get('IELTS_RESET_PASSWORD', '').encode()
-
-
-def reset_ok():
-    try:
-        return signer.loads(request.cookies.get("ielts_reset", ""), max_age=1800) == "reset"
-    except BadSignature:
-        return False
-
-
-@app.get("/resetpw")
-def reset_page():
-    return send_from_directory(ROOT / "server", "resetpw.html")
-
-
-@app.post("/api/resetpw/auth")
-def reset_auth():
-    if limited():
-        return jsonify(error="尝试次数过多，请 10 分钟后再试"), 429
-    body = request.json or {}
-    name, password = body.get("username", ""), body.get("password", "")
-    if not isinstance(name, str) or not isinstance(password, str):
-        return jsonify(error="账号或密码格式错误"), 400
-    name_ok = hmac.compare_digest(name.strip().casefold().encode(), RESET_USER.encode())
-    password_ok = hmac.compare_digest(password.encode(), RESET_PASSWORD)
-    if not RESET_USER or not RESET_PASSWORD or not name_ok or not password_ok:
-        limited(record=True)
-        return jsonify(error="账号或密码不正确"), 401
-    response = jsonify(ok=True)
-    response.set_cookie("ielts_reset", signer.dumps("reset"), max_age=1800,
-                        httponly=True, secure=SECURE, samesite="Lax")
+    response = send_from_directory(ROOT / "server", "login.html")
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
-@app.post("/api/resetpw")
-def reset_password():
-    if not reset_ok():
-        return jsonify(error="请先验证维护账号"), 403
-    body = request.json or {}
-    name, password, confirm = body.get("username", ""), body.get("password", ""), body.get("confirmPassword", "")
-    if not isinstance(name, str) or not isinstance(password, str) or not isinstance(confirm, str):
-        return jsonify(error="账号或密码格式错误"), 400
-    name = name.strip()
-    if not 1 <= len(name) <= 80 or not 6 <= len(password) <= 128:
-        return jsonify(error="账号需为 1–80 字，新密码需为 6–128 字"), 400
-    if password != confirm:
-        return jsonify(error="两次输入的密码不一致"), 400
-    with db() as con:
-        row = con.execute("SELECT id, name FROM users WHERE name_key=?", (name.casefold(),)).fetchone()
-        if not row:
-            return jsonify(error="没有这个账号"), 404
-        con.execute("UPDATE users SET password=? WHERE id=?", (generate_password_hash(password), row["id"]))
-        con.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
-    return jsonify(ok=True, name=row["name"])
 
-
-
-
+from password_reset import install_reset_password
+install_reset_password(app, db, signer, limited, ROOT, DATA, SECURE)
 
 @app.get("/api/status")
 
 def status():
 
-    return jsonify(access=gate_ok(), user=user() if gate_ok() else None)
+    return jsonify(access=gate_ok(), user=user() if gate_ok() else None, registrationCaptcha=captcha_required())
 
 
 
@@ -531,6 +484,9 @@ def sample_school_ranking():
 
     for row in rows:
 
+        if str(row["grade"] or "").strip().casefold().rstrip(".") == "english dept":
+            continue
+
         try:
 
             items = json.loads(row["summaries"] or "[]")
@@ -539,7 +495,8 @@ def sample_school_ranking():
 
             continue
 
-        reading = listening = correct_total = question_total = 0
+        reading = listening = 0
+        scores = {"reading": [0, 0], "listening": [0, 0]}
 
         for item in items if isinstance(items, list) else []:
 
@@ -567,21 +524,25 @@ def sample_school_ranking():
 
                 continue
 
+            entries = data.get("suiteEntrySummaries") or data.get("suiteEntries")
+            passages = sum(isinstance(entry, dict) for entry in entries) if isinstance(entries, list) else 0
+            passages = passages or 1
             if kind == "listening":
-
-                listening += 1
-
+                listening += passages
             else:
+                reading += passages
 
-                reading += 1
+            scores[kind][0] += counted_correct(data, total)
 
-            correct_total += counted_correct(data, total)
-
-            question_total += total
+            scores[kind][1] += total
 
         count = reading + listening
 
-        if count and str(row["name"] or "").strip().casefold() != "allen":
+        if count:
+
+            leading_kind = "reading" if reading >= listening else "listening"
+
+            correct_total, question_total = scores[leading_kind]
 
             accuracy = round(100 * correct_total / question_total) if question_total else None
 
@@ -627,6 +588,11 @@ def access():
 
 
 
+from registration_captcha import captcha_required, install_registration_captcha
+verify_registration_captcha = install_registration_captcha(app, db, gate_ok, SECURE)
+from registration_log import ensure_registration_log, record_registration
+ensure_registration_log(db)
+
 @app.post("/api/register")
 
 @app.post("/api/login")
@@ -655,9 +621,16 @@ def authenticate():
 
         return jsonify(error="账号需为 1–80 字，密码需为 1–128 字"), 400
 
+    if body.get("privacyAccepted") is not True:
+
+        return jsonify(error="请先阅读并同意隐私协议"), 400
+
     if request.path == "/api/register" and blocked_display_text(name):
 
         return jsonify(error="用户名包含不当用语，请修改"), 400
+
+    if request.path == "/api/register" and not verify_registration_captcha(body):
+        return jsonify(error="验证码错误或已过期，请刷新验证码重试", code="CAPTCHA_REQUIRED"), 400
 
     with db() as con:
 
@@ -679,15 +652,16 @@ def authenticate():
 
             try:
 
-                con.execute("INSERT INTO users VALUES(?,?,?,?)",
+                con.execute("INSERT INTO users(id,name,name_key,password,created) VALUES(?,?,?,?,?)",
 
-                            (uid, name, name.casefold(), generate_password_hash(password)))
+                            (uid, name, name.casefold(), generate_password_hash(password), int(time.time())))
 
             except sqlite3.IntegrityError:
 
                 return jsonify(error="这个账号名已被注册"), 409
 
             con.execute('INSERT INTO profiles VALUES(?,?,?,?,?)', (uid, *profile))
+            record_registration(con, uid, name)
 
         else:
 
@@ -940,6 +914,16 @@ def bootstrap():
 
     current = user()
 
+    if current:
+
+        current = dict(current)
+
+        with db() as con:
+
+            row = con.execute("SELECT created FROM users WHERE id=?", (current["id"],)).fetchone()
+
+        current["listeningTimelineGuide"] = not row or int(row["created"] or 0) < 1
+
     text = "window.IELTS_ACCOUNT=" + json.dumps(current, ensure_ascii=True) + ";\n"
 
     text += (ROOT / "server" / "activity.js").read_text(encoding="utf-8") + "\n"
@@ -977,12 +961,46 @@ def is_admin():
 
 
 
+from account_admin import SITE_OWNER_ID
+
+PAGE_SWITCHES = {
+    "/teacher": "教师工作台", "/teacher_new": "新版教师工作台",
+    "/admin/auth": "教师授权", "/admin/feedback": "反馈管理", "/health": "健康状态",
+}
+with db() as con:
+    con.execute("CREATE TABLE IF NOT EXISTS disabled_pages(path TEXT PRIMARY KEY)")
+
+@app.before_request
+def enforce_maintenance_access():
+    path = request.path
+    if path in ("/usage", "/usedata", "/api/usage", "/api/admin/accounts") or path.startswith("/api/usage/"):
+        current = user()
+        if not current or current["id"] != SITE_OWNER_ID:
+            return jsonify(error="仅站长可访问"), 403
+    if path in PAGE_SWITCHES:
+        with db() as con:
+            if con.execute("SELECT 1 FROM disabled_pages WHERE path=?", (path,)).fetchone():
+                return "该页面已暂停开放。", 503, {"Cache-Control": "no-store"}
+
+@app.route("/api/usage/routes", methods=["GET", "POST"])
+def usage_routes():
+    with db() as con:
+        if request.method == "POST":
+            body = request.get_json()
+            path, enabled = body.get("path"), body.get("enabled")
+            if not isinstance(path, str) or path not in PAGE_SWITCHES or type(enabled) is not bool:
+                return jsonify(error="无效的路由或状态"), 400
+            if enabled:
+                con.execute("DELETE FROM disabled_pages WHERE path=?", (path,))
+            else:
+                con.execute("INSERT OR IGNORE INTO disabled_pages VALUES (?)", (path,))
+        disabled = {row[0] for row in con.execute("SELECT path FROM disabled_pages")}
+    return jsonify(routes=[dict(path=p, label=n, enabled=p not in disabled) for p,n in PAGE_SWITCHES.items()])
+
 from teacher_auth import install_teacher_auth
 can_teach = install_teacher_auth(app, db, user, is_admin, limited, ROOT / 'server')
 
-@app.get("/adminset")
-
-@app.get("/admindata")
+@app.get("/teacher")
 
 def admin_page():
 
@@ -991,6 +1009,30 @@ def admin_page():
         return "仅授权教师可以访问此页面。", 403
 
     return send_from_directory(ROOT / "server", "admin.html")
+
+
+@app.get("/teacher_new")
+
+def admin_page_glass():
+
+    if not can_teach():
+
+        return "仅授权教师可以访问此页面。", 403
+
+    return send_from_directory(ROOT / "server", "teacher_glass.html")
+
+
+@app.get("/admindata")
+
+def admindata_redirect():
+
+    target = "/teacher"
+
+    if request.query_string:
+
+        target += "?" + request.query_string.decode()
+
+    return redirect(target)
 
 
 
@@ -1032,10 +1074,16 @@ def admin_data():
 
         records = [dict(item.get("data") or {}, id=(item.get("data") or {}).get("id") or item.get("recordId")) for item in summaries if isinstance(item,dict) and isinstance(item.get("data"),dict)]
 
-        item = dict(id=row['id'], name=row['name'], school=row['school'], schoolName=row['school_name'], grade=row['grade'], className=row['class_name'], **aggregate(records))
+        score_flags = detail_index(data) if requested else None
+        listening_types = load_listening_type_map(ROOT) if score_flags and any(
+            'listen' in str(record.get('type') or '').lower() for record in records) else None
+        item = dict(id=row['id'], name=row['name'], school=row['school'], schoolName=row['school_name'], grade=row['grade'], className=row['class_name'],
+                    **aggregate(records, score_flags, listening_types))
 
         if requested:
 
+            from exam_publish import history_groups, load_history_exams
+            item["examHistoryGroups"] = history_groups(load_history_exams(DATA), records, row["grade"], row["class_name"])
             item["practice"] = records
 
             item["documents"] = {r["logicalKey"]:r.get("envelope", {}).get("data") for r in data.get("documents", [])}
@@ -1078,16 +1126,20 @@ def static_file(filename="index.html"):
 
         text = target.read_text(encoding="utf-8")
 
-        version = "20261109-author"
-
-        text = re.sub(r'(<script\b[^>]*\bsrc=["\'])([^"\']+\.js)(["\'])',
-
-                      lambda m: m[1] + m[2] + "?v=" + version + m[3]
-
-                      if not m[2].startswith(("http:", "https:", "//")) else m[0], text)
-
-        # Stylesheets need the same cache generation as scripts.
         from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+        version = "20261119-loggraph3"
+        def version_script(match):
+            url = match.group(2)
+            if url.startswith(("http:", "https:", "//")):
+                return match.group(0)
+            parts = urlsplit(url)
+            query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True) if key not in {"v", "release"}]
+            query.append(("v", version))
+            query.append(("release", version))
+            return match.group(1) + urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)) + match.group(3)
+        text = re.sub(r'(<script\b[^>]*\bsrc=["\'])([^"\']+\.js(?:\?[^"\']*)?)(["\'])', version_script, text)
+        text = re.sub(r'IELTS_ASSET_VERSION="[^"]*"', 'IELTS_ASSET_VERSION="' + version + '"', text)
+
         def version_stylesheet(match):
             url = match[2]
             parts = urlsplit(url)
@@ -1101,7 +1153,7 @@ def static_file(filename="index.html"):
 
         if filename == "index.html" and request.args.get("teacherUser"):
 
-            text = text.replace("</body>", '<script src="/js/teacher-review.js?v=20261026-3"></script></body>')
+            text = text.replace("</body>", '<script src="/js/teacher-review.js?v=20261126-suite-history"></script></body>')
 
         return app.response_class(text, mimetype="text/html")
 
@@ -1140,6 +1192,13 @@ from feedback_data import install_feedback
 
 install_feedback(app, db, user, is_admin, ROOT / "server")
 
+from registration_log import install_registration_log
+
+install_registration_log(app, db, is_admin, ROOT / "server")
+
+from network_label import install_network
+install_network(app)
+
 from teacher_data import install_class_charts
 
 install_class_charts(app, db, can_teach)
@@ -1162,3 +1221,6 @@ install_writing(app, can_teach, user, DATA)
 
 from account_admin import install_account_admin
 install_account_admin(app, db, user, is_admin, school_profile, limited)
+
+from risk_view import install_risk
+install_risk(app, user, SITE_OWNER_ID, DATA)

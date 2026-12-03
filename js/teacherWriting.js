@@ -53,6 +53,14 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
 #writingView button[disabled]{opacity:.55;cursor:default}
 #writingView input,#writingView select,#writingView textarea{width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid #ccd6df;border-radius:6px;background:#fff;color:inherit;font:inherit}
 #writingView textarea{resize:vertical;line-height:1.7}
+#writingView .wr-pair{display:grid;grid-template-columns:2ch minmax(0,1fr) minmax(0,1.35fr) auto;gap:10px;align-items:start;padding:9px 0;border-bottom:1px solid #e4e8eb}
+#writingView .wr-pair-num{padding-top:8px;font-variant-numeric:tabular-nums;color:#647078}
+#writingView .wr-pair button{padding:7px;color:#58636a;background:transparent;border:0}
+@media(max-width:700px){#writingView .wr-pair{grid-template-columns:2ch minmax(0,1fr) auto}#writingView .wr-pair textarea{grid-column:2;grid-row:2}#writingView .wr-pair button{grid-column:3;grid-row:1}}
+#writingView .wr-homework-rating,#writingView .wr-sentence-stats>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #dae2e5}
+#writingView .wr-homework-rating{justify-content:flex-start;flex-wrap:wrap}
+#writingView .wr-sentence-stats strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+#writingView textarea.wr-reference{display:block;min-height:36px;padding:6px 10px;line-height:1.45;field-sizing:content;max-height:8em}
 #writingView textarea.wr-prompt{min-height:150px}
 #writingView textarea.wr-comment{min-height:110px}
 #writingView .exam-top{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
@@ -253,6 +261,27 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         }
         if (value != null) select.value = String(Math.round(Number(value)));
     }
+    function downloadDocx(id, body) {
+        if (!body) {
+            window.ieltsDownloadUrl('/api/admin/writing/docx?id=' + encodeURIComponent(id));
+            return;
+        }
+        window.ieltsDownloadWord(token => {
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.action = '/api/admin/writing/docx?user=' + encodeURIComponent(window.IELTS_ACCOUNT?.id || '') + '&dl=' + token;
+            form.target = 'ielts-download-frame';
+            form.acceptCharset = 'UTF-8';
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = 'payload';
+            input.value = JSON.stringify(Object.assign({ id }, body));
+            form.append(input);
+            document.body.append(form);
+            form.submit();
+            form.remove();
+        });
+    }
     async function api(path, options) {
         const response = await fetch(path, Object.assign({ headers: headers(), cache: 'no-store' }, options));
         const data = await response.json();
@@ -282,11 +311,12 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         view.hidden = false;
         $('title').textContent = title || '写作任务';
         $('subtitle').textContent = '';
-        ['overview', 'navReadingTypes', 'navListeningTypes', 'navPassage', 'navListeningPassage', 'navExams', 'navWriting']
-            .forEach(id => $(id)?.classList.toggle('active', id === 'navWriting'));
+        ['overview', 'navReadingTypes', 'navListeningTypes', 'navPassage', 'navListeningPassage', 'navExams', 'navWriting', 'navHomework']
+            .forEach(id => $(id)?.classList.toggle('active', id === (homework ? 'navHomework' : 'navWriting')));
     }
     function unpin() {
         open = false;
+        homeworkNav.classList.remove('active');
         view.hidden = true;
         setChrome(false);
         $('navWriting')?.classList.remove('active');
@@ -313,11 +343,17 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         return readFile(file);
     }
 
+    const homeworkNav = node('button', '作业');
+    homeworkNav.id = 'navHomework';
+    nav.after(homeworkNav);
+    let homework = false;
+    const names = {'translation': '句子翻译', 'general': '通用作业', 'task1': '小作文 Task 1', 'task2': '大作文 Task 2'};
+    const sectionName = () => homework ? '作业' : '写作任务';
     /* ---------------- list ---------------- */
     const EMPTY = () => {
         const now = new Date();
         return {
-            step: 1, kind: 'task1', title: '', prompt: '', image: '', minutes: 20,
+            step: 1, kind: homework ? 'translation' : 'task1', title: '', prompt: '', image: '', minutes: 20,
             grades: new Set(), classes: new Set(), students: new Set(),
             start: pad(now), end: pad(new Date(now.getTime() + 24 * 3600000))
         };
@@ -325,6 +361,7 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
     let draft = EMPTY();
     let listCache = [];
     let rosterCache = null;
+    let teacherClasses = null;
     let pickQuery = '';
 
     async function roster() {
@@ -336,10 +373,10 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
 
     async function showList() {
         stopMarkTimer();
-        pin('写作任务');
+        pin(sectionName());
         const root = page(true);
         const top = node('div', null, 'exam-top');
-        const create = node('button', '发布写作任务', 'primary');
+        const create = node('button', '发布' + sectionName(), 'primary');
         create.type = 'button';
         create.onclick = () => { draft = EMPTY(); paintCreate(); };
         const reload = node('button', '刷新');
@@ -347,13 +384,14 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         reload.onclick = showList;
         const actions = node('div', null, 'exam-actions');
         actions.append(reload, create);
-        top.append(node('h2', '写作任务'), actions);
+        top.append(node('h2', sectionName()), actions);
         root.append(top);
 
         let data;
         try { data = await api('/api/admin/writing'); }
         catch (error) { root.append(node('p', error.message, 'wr-empty')); return; }
-        listCache = data.tasks || [];
+        listCache = (data.tasks || []).filter(t => ['translation', 'general'].includes(t.kind) === homework);
+        teacherClasses = data.teacherClasses || null;
 
         const stats = node('div', null, 'exam-dashboard');
         let filter = 'all';
@@ -382,7 +420,7 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
                     .join(' ').toLowerCase().includes(query);
             });
             if (!rows.length) {
-                list.append(node('p', listCache.length ? '没有符合条件的任务。' : '还没有写作任务，点击“发布写作任务”开始安排。', 'wr-empty'));
+                list.append(node('p', listCache.length ? '没有符合条件的任务。' : '暂无已发布的任务。', 'wr-empty'));
                 return;
             }
             for (const task of rows) {
@@ -392,7 +430,7 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
                 const title = node('h3', task.title);
                 title.append(node('span', label, 'exam-badge ' + status));
                 copy.append(title, node('p',
-                    (task.kind === 'task1' ? '小作文 Task 1' : '大作文 Task 2')
+                    (names[task.kind])
                     + ' · ' + task.minutes + ' 分钟 · ' + (task.grades || []).join('、')
                     + ' · ' + ((task.classes || []).length ? task.classes.map(item => item + '班').join('、') : '全部班级')
                     + ((task.students || []).length ? ' · 指定 ' + task.students.length + ' 人' : '')),
@@ -402,6 +440,32 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
                 mark.type = 'button';
                 mark.onclick = () => showAttempts(task);
                 actions.append(mark);
+                if (!task.cancelled && task.canEdit) {
+                    const edit = node('button', '编辑');
+                    edit.type = 'button';
+                    edit.onclick = async () => {
+                        edit.disabled = true;
+                        edit.textContent = '加载中…';
+                        try {
+                            const {task: current} = await api('/api/admin/writing/edit?id=' + encodeURIComponent(task.id));
+                            if (!edit.isConnected) return;
+                            draft = {...EMPTY(), step: 2, editId: current.id, contentLocked: current.contentLocked,
+                                title: current.title, kind: current.kind, prompt: current.prompt,
+                                image: current.imageId ? '/writing-image/' + encodeURIComponent(current.imageId) : '',
+                                translationRows: current.kind === 'translation'
+                                    ? current.prompt.split(/\r?\n/).map((source, index) =>
+                                        ({source: source.replace(/^\d+\. /, ''), reference: current.translationRefs[index] || ''}))
+                                    : undefined};
+                            paintCreate();
+                        } catch (error) {
+                            alert(error.message || '任务加载失败');
+                        } finally {
+                            edit.disabled = false;
+                            edit.textContent = '编辑';
+                        }
+                    };
+                    actions.append(edit);
+                }
                 if (!task.cancelled) {
                     const cancel = node('button', '撤回');
                     cancel.type = 'button';
@@ -446,22 +510,23 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
     }
     function paintCreate() {
         stopMarkTimer();
-        pin('发布写作任务');
+        pin((draft.editId ? '编辑' : '发布') + sectionName());
         const root = page(true);
         const card = node('div', null, 'exam-card');
         const top = node('div', null, 'exam-top');
-        const back = node('button', draft.step === 1 ? '返回列表' : '上一步');
+        const back = node('button', draft.editId || draft.step === 1 ? '返回列表' : '上一步');
         back.type = 'button';
         back.onclick = () => {
-            if (draft.step === 1) showList();
+            if (draft.editId || draft.step === 1) showList();
             else { draft.step -= 1; paintCreate(); }
         };
-        top.append(node('h2', '发布写作任务'), back);
-        card.append(top, steps(draft.step));
+        top.append(node('h2', (draft.editId ? '编辑' : '发布') + sectionName()), back);
+        card.append(top);
+        if (!draft.editId) card.append(steps(draft.step));
 
         if (draft.step === 1) {
             const chips = node('div', null, 'exam-chips');
-            [['task1', '小作文 Task 1'], ['task2', '大作文 Task 2']].forEach(([value, label]) => {
+            (homework ? [['translation', '句子翻译'], ['general', '通用作业']] : [['task1', '小作文 Task 1'], ['task2', '大作文 Task 2']]).forEach(([value, label]) => {
                 chips.append(choice(label, draft.kind === value, () => {
                     draft.kind = value;
                     draft.minutes = value === 'task1' ? 20 : 40;
@@ -486,9 +551,57 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
             title.oninput = () => { draft.title = title.value; };
             const prompt = document.createElement('textarea');
             prompt.className = 'wr-prompt';
-            prompt.placeholder = '写作题目，或图表说明';
+            prompt.placeholder = draft.kind === 'translation' ? '每行输入一道中文翻译题，可一次粘贴多句' : draft.kind === 'general' ? '输入题目或上传题目图片' : '写作题目，或图表说明';
+            if (draft.kind === 'translation') prompt.rows = 8;
             prompt.value = draft.prompt;
             prompt.oninput = () => { draft.prompt = prompt.value; };
+            const isTranslation = draft.kind === 'translation';
+            const editor = node('div', null, 'wr-pairs');
+            const rows = draft.translationRows ||= [{ source: '', reference: '' }];
+            const add = node('button', '＋ 添加一句');
+            add.type = 'button';
+            function renderPairs() {
+                editor.replaceChildren();
+                rows.forEach((row, index) => {
+                    const line = node('div', null, 'wr-pair');
+                    const source = node('input');
+                    source.placeholder = '中文原句';
+                    source.value = row.source;
+                    source.setAttribute('aria-label', '第' + (index + 1) + '题中文原句');
+                    source.oninput = () => { row.source = source.value; };
+                    source.onpaste = event => {
+                        const pasted = event.clipboardData?.getData('text/plain') || '';
+                        const parts = pasted.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                        if (parts.length < 2) return;
+                        event.preventDefault();
+                        const first = source.value.slice(0, source.selectionStart);
+                        const last = source.value.slice(source.selectionEnd);
+                        row.source = first + parts.shift();
+                        parts[parts.length - 1] += last;
+                        rows.splice(index + 1, 0, ...parts.map(source => ({ source, reference: '' })));
+                        renderPairs();
+                    };
+                    const ref = node('textarea', null, 'wr-reference');
+                    ref.rows = 1;
+                    ref.maxLength = 2000;
+                    ref.placeholder = '英文参考译文';
+                    ref.setAttribute('aria-label', '第' + (index + 1) + '题参考译文');
+                    ref.value = row.reference;
+                    ref.oninput = () => { row.reference = ref.value; };
+                    const del = node('button', '移除');
+                    del.type = 'button';
+                    del.disabled = rows.length === 1;
+                    del.onclick = () => { rows.splice(index, 1); renderPairs(); };
+                    line.append(node('span', String(index + 1), 'wr-pair-num'), source, ref, del);
+                    editor.append(line);
+                });
+            }
+            if (isTranslation) renderPairs();
+            add.onclick = () => {
+                rows.push({ source: '', reference: '' });
+                renderPairs();
+                editor.lastElementChild.querySelector('input').focus();
+            };
             const file = document.createElement('input');
             file.type = 'file';
             file.accept = 'image/jpeg,image/png,image/webp,image/gif';
@@ -506,31 +619,76 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
                 if (!picked || busy) return;
                 busy = true;
                 try {
-                    draft.image = await prepareImage(picked);
+                    const current = draft;
+                    const image = await prepareImage(picked);
+                    if (draft !== current || !file.isConnected) return;
+                    draft.image = image;
                     paintCreate();
                 } catch (error) {
                     alert(error.message || '图片处理失败');
                 } finally { busy = false; }
             };
-            const next = node('button', '下一步', 'primary');
+            const next = node('button', draft.editId ? '保存修改' : '下一步', 'primary');
+            const status = node('span', '', 'wr-status');
+            status.setAttribute('role', 'status');
             next.type = 'button';
-            next.onclick = () => {
-                if (draft.prompt.trim().length < 8) { alert('题目至少需要 8 个字'); return; }
+            next.onclick = async () => {
+                if (busy) return;
+                if (draft.editId) {
+                    const body = { id: draft.editId, title: draft.title };
+                    if (!draft.contentLocked) {
+                        if (isTranslation && rows.some(row => !row.source.trim() || !row.reference.trim())) {
+                            status.textContent = '请补全每道题的中文原句和英文参考译文';
+                            return;
+                        }
+                        body.prompt = isTranslation ? rows.map((row, i) => (i + 1) + '. ' + row.source.trim()).join('\n') : draft.prompt;
+                        body.translationRefs = isTranslation ? rows.map(row => row.reference.trim()) : [];
+                        body.keepImage = draft.image.startsWith('/writing-image/');
+                        body.image = body.keepImage ? '' : draft.image;
+                    }
+                    next.disabled = true;
+                    status.textContent = '保存中…';
+                    try {
+                        await api('/api/admin/writing/edit', {method: 'POST', body: JSON.stringify(body)});
+                        if (root.isConnected) await showList();
+                    } catch (error) {
+                        status.textContent = error.message || '保存失败，请重试';
+                    } finally {
+                        next.disabled = false;
+                    }
+                    return;
+                }
+                if (!isTranslation && homework && !draft.prompt.trim() && !(draft.kind === 'general' && draft.image)) { alert('请填写题目'); return; }
+                if (!homework && draft.prompt.trim().length < 8) { alert('题目至少需要 8 个字'); return; }
+                if (isTranslation && rows.some(row => !row.source.trim() || !row.reference.trim())) {
+                    alert('请补全每道题的中文原句和英文参考译文');
+                    return;
+                }
                 draft.step = 3;
                 paintCreate();
             };
             const actions = node('div', null, 'exam-actions');
-            actions.append(next);
-            card.append(node('span', '名称', 'exam-label'), title,
-                node('span', '题目', 'exam-label'), prompt,
-                node('span', '配图，可留空。', 'exam-label'), file, preview, remove, actions);
+            actions.append(next, status);
+            title.setAttribute('aria-label', '任务名称');
+            card.append(node('span', '名称', 'exam-label'), title);
+            if (draft.contentLocked) {
+                card.append(node('p', '已有学生开始作答，题目、配图和参考译文已锁定。', 'exam-foot'));
+            } else if (isTranslation) {
+                card.append(node('span', '翻译题目', 'exam-label'), editor, add);
+            } else {
+                card.append(node('span', '题目', 'exam-label'), prompt,
+                    node('span', '配图，可留空。', 'exam-label'), file, preview, remove);
+            }
+            card.append(actions);
             root.append(card);
             return;
         }
 
         const grades = node('div', null, 'exam-chips');
         for (const grade of ['G12', 'G11', 'G10', 'Pre', 'English Dept.']) {
+            if (teacherClasses && !teacherClasses.some(item => item.startsWith(grade + '-'))) continue;
             grades.append(choice(grade, draft.grades.has(grade), () => {
+                if (teacherClasses) { draft.grades.clear(); draft.classes.clear(); }
                 if (draft.grades.has(grade)) draft.grades.delete(grade); else draft.grades.add(grade);
                 paintCreate();
             }));
@@ -538,6 +696,7 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         const classes = node('div', null, 'exam-chips');
         for (let index = 1; index <= 9; index += 1) {
             const value = String(index);
+            if (teacherClasses && (!draft.grades.size || !teacherClasses.includes([...draft.grades][0] + '-' + value))) continue;
             classes.append(choice(index + ' 班', draft.classes.has(value), () => {
                 if (draft.classes.has(value)) draft.classes.delete(value); else draft.classes.add(value);
                 paintCreate();
@@ -722,8 +881,12 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
                 await api('/api/admin/writing', {
                     method: 'POST',
                     body: JSON.stringify({
-                        title: draft.title, kind: draft.kind, prompt: draft.prompt, image: draft.image,
+                        title: draft.title, kind: draft.kind, prompt: draft.kind === 'translation'
+                            ? draft.translationRows.map(row => row.source.trim())
+                                .map((line, index) => (index + 1) + '. ' + line).join('\n')
+                            : draft.prompt, image: draft.kind === 'translation' ? '' : draft.image,
                         minutes: Number(draft.minutes), grades: gradeValues, classes: classValues,
+                        translationRefs: draft.kind === 'translation' ? draft.translationRows.map(row => row.reference.trim()) : [],
                         students: chosenIds,
                         start: draft.start, end: draft.end
                     })
@@ -742,7 +905,7 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         actions.append(publish, status);
         card.append(
             node('span', '年级', 'exam-label'), grades,
-            node('span', '班级，不选就是该年级全部班级', 'exam-label'), classes,
+            node('span', teacherClasses ? '负责班级，请至少选择一个' : '班级，不选就是该年级全部班级', 'exam-label'), classes,
             picker,
             times, minuteWrap, actions
         );
@@ -767,6 +930,21 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         const pending = submitted.filter(item => !item.graded).length;
         const card = node('div', null, 'exam-card');
         card.append(node('p', '已交 ' + submitted.length + ' 份 · 待批改 ' + pending + ' 份', 'exam-foot'));
+        if (task.kind === 'translation') {
+            const panel = node('section', null, 'wr-sentence-stats');
+            panel.append(node('h3','逐句正确率'));
+            const lines = task.prompt.split(/\r?\n/);
+            const questions = lines.every((q,i) => q.startsWith((i+1) + '. ')) ? lines : [task.prompt];
+            questions.forEach((q,i) => {
+                const tally = data.sentenceCounts?.[i];
+                const row = node('div');
+                row.append(node('span',q),node('strong',tally?.total
+                    ? Math.round(tally.correct / tally.total * 100) + '%（' + tally.correct + '/' + tally.total + '）'
+                    : '暂无判定'));
+                panel.append(row);
+            });
+            card.append(panel);
+        }
         if (!submitted.length) card.append(node('p', '还没有学生提交。', 'wr-empty'));
         const groups = new Map();
         for (const item of data.attempts || []) {
@@ -819,13 +997,37 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
                 const copy = node('div');
                 copy.append(node('h3', item.name));
                 copy.append(node('p', item.submitted
-                    ? item.wordCount + ' 词 · ' + stamp(item.submittedAt) + ' · ' + (item.graded ? '已批改 ' + (item.overall ?? '') : '待批改')
+                    ? item.wordCount + ' 词 · ' + stamp(item.submittedAt) + ' · ' + (task.minWords === 0 ? (item.rating || '待评级') : item.graded ? '已批改 ' + (item.overall ?? '') : '待批改')
                     : '已进入，未提交'));
-                const action = node('button', item.graded ? '查看 / 修改批改' : '批改', 'primary');
+                const action = node('button', task.minWords === 0 ? '查看与评级' : item.graded ? '查看 / 修改批改' : '批改', 'primary');
                 action.type = 'button';
                 if (!item.submitted) action.disabled = true;
                 else action.onclick = () => showMark(task, item, roster);
                 const actions = node('div', null, 'exam-actions');
+                if (item.graded && task.minWords) {
+                    const download = node('button', '下载 Word');
+                    download.type = 'button';
+                    download.onclick = () => downloadDocx(item.id);
+                    actions.append(download);
+                }
+                if (item.submitted) {
+                    const sendBack = node('button', '退回修改');
+                    sendBack.type = 'button';
+                    sendBack.onclick = async () => {
+                        if (!confirm('将这份作文退回草稿？正文保留，旧批改归档，学生可重新修改提交（至少保留 7 天修改时间）。')) return;
+                        sendBack.disabled = true;
+                        sendBack.textContent = '退回中…';
+                        try {
+                            await api('/api/admin/writing/return', { method: 'POST', body: JSON.stringify({ id: item.id, submittedAt: item.submittedAt }) });
+                            await showAttempts(task);
+                        } catch (error) {
+                            alert(error.message || '退回失败');
+                            sendBack.disabled = false;
+                            sendBack.textContent = '退回修改';
+                        }
+                    };
+                    actions.append(sendBack);
+                }
                 actions.append(action);
                 row.append(copy, actions);
                 studentList.append(row);
@@ -875,6 +1077,39 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         const paper = data.task;
         const feedback = data.feedback || {};
         const essay = attempt.text || '';
+        if (paper.minWords === 0) {
+            pin(names[paper.kind] + ' · ' + meta.name);
+            const root = page();
+            const card = node('section', null, 'exam-card');
+            const back = node('button', '返回名单');
+            back.onclick = () => showAttempts(task);
+            const body = node('div');
+            window.renderHomeworkAnswers(body, paper, essay, feedback.comment, feedback.verdicts);
+            const status = node('p', paper.kind === 'translation' && !feedback.comment ? 'AI 正在批改，可先评级。' : '');
+            const choices = node('div', null, 'exam-chips');
+            const current = node('strong', attempt.rating ? '教师评级　' + attempt.rating : '待教师评级');
+            for (const letter of ['A','B','C','D','E']) {
+                const btn = node('button', letter, 'exam-choice' + (attempt.rating === letter ? ' active' : ''));
+                btn.onclick = async () => {
+                    for (const child of choices.children) child.disabled = true;
+                    try {
+                        await api('/api/admin/writing/rating', {method:'POST',body:JSON.stringify({id:attempt.id,submittedAt:attempt.submittedAt,rating:letter})});
+                        for (const child of choices.children) child.classList.toggle('active', child === btn);
+                        current.textContent = '教师评级　' + letter;
+                    } catch(e) { alert(e.message); }
+                    finally { for (const child of choices.children) child.disabled = false; }
+                };
+                choices.append(btn);
+            }
+            const header = node('div', null, 'exam-top');
+            header.append(node('h2',paper.title), back);
+            const ratingBar = node('div', null, 'wr-homework-rating');
+            ratingBar.append(current, choices);
+            card.append(header,ratingBar,body);
+            if (status.textContent) card.append(status);
+            root.append(card);
+            return;
+        }
         let marks = Array.isArray(feedback.annotations)
             ? feedback.annotations
                 .filter(item => item && Number.isFinite(Number(item.from)) && Number.isFinite(Number(item.to)))
@@ -915,7 +1150,7 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         const left = node('section', null, 'wr-sheet');
         const leftHead = node('div', null, 'wr-sheet-head');
         leftHead.append(
-            node('strong', paper.kind === 'task1' ? '小作文 Task 1' : '大作文 Task 2'),
+            node('strong', names[paper.kind]),
             node('span', '建议 ' + paper.minutes + ' 分钟')
         );
         const leftBody = node('div', null, 'wr-sheet-body');
@@ -1031,7 +1266,18 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
         const publish = node('button', '发给学生', 'primary');
         publish.type = 'button';
         const actions = node('div', null, 'wr-actions');
-        actions.append(saveDraft, publish, status);
+        const download = node('button', '下载 Word');
+        download.type = 'button';
+        download.onclick = () => downloadDocx(attempt.id, {
+            comment: comment.value,
+            annotations: marks,
+            ta: fields.ta.value,
+            cc: fields.cc.value,
+            lr: fields.lr.value,
+            gra: fields.gra.value,
+            overall: total.textContent === '—' ? '' : total.textContent
+        });
+        actions.append(download, saveDraft, publish, status);
         foot.append(comment, actions);
         right.append(foot);
 
@@ -1455,7 +1701,8 @@ main > header .toolbar[hidden],main > section.panel[hidden]{display:none!importa
     }
 
     /* ---------------- wiring ---------------- */
-    nav.onclick = async () => {
+    nav.onclick = homeworkNav.onclick = async event => {
+        homework = event.currentTarget === homeworkNav;
         open = true;
         try { await showList(); }
         catch (error) {

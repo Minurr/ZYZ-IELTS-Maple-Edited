@@ -8,10 +8,45 @@
 </style>
 </head>
 <body><main>
-<header><div><div class="eyebrow">IELTS · MAINTENANCE</div><h1>使用数据</h1><p>了解访问活跃、练习趋势与服务状态。</p></div><nav><a href="/">返回主页</a><a href="/adminset">教师后台 ↗</a></nav></header>
+<header><div><h1>使用数据</h1><p>了解访问活跃、练习趋势与服务状态。</p></div><nav><a href="/">返回主页</a><a href="/teacher">教师后台 ↗</a></nav></header>
 <div class="note" id="tracking-note">日活从本统计功能启用时开始记录，历史练习数据来自已保存记录。所有日期按北京时间计算。</div>
 <div class="toolbar"><div><label for="days">趋势范围</label><select id="days"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option></select><button id="refresh" type="button">刷新数据</button><label><input type="checkbox" id="auto"> 每 60 秒刷新</label></div><span id="status" class="status" role="status" aria-live="polite">准备加载…</span></div>
 <div id="error" role="alert" hidden></div>
+<details class="panel wide" id="teacher-classes-panel"><summary>教师负责班级</summary><p class="sub">未分配班级的教师可查看全部任务；选择班级后只能发布到所选班级。</p><div class="toolbar"><select id="teacher-select" aria-label="选择教师"></select><button type="button" id="teacher-save">保存负责班级</button><span class="status" id="teacher-scope-status" role="status"></span></div><div id="teacher-class-grid" class="teacher-class-grid"></div></details>
+<style>.teacher-class-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px;margin:15px 0}.teacher-class-grid label{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#f8faf8;cursor:pointer}.teacher-class-grid input{margin-right:7px}</style>
+<script>
+(()=>{let teachers=[];const panel=document.getElementById('teacher-classes-panel'),select=document.getElementById('teacher-select'),grid=document.getElementById('teacher-class-grid'),status=document.getElementById('teacher-scope-status'),save=document.getElementById('teacher-save');
+async function accountId(){const data=await fetch('/api/status',{cache:'no-store'}).then(r=>r.json());if(!data.user?.id)throw Error('请重新登录');return data.user.id}
+async function load(){status.textContent='加载中…';try{const id=await accountId(),r=await fetch('/api/usage/teacher-classes',{cache:'no-store',headers:{'X-IELTS-User':id}}),data=await r.json();if(!r.ok)throw Error(data.error||'读取失败');teachers=data.teachers;select.replaceChildren();for(const teacher of teachers){const o=document.createElement('option');o.value=teacher.id;o.textContent=teacher.name;select.append(o)}render();status.textContent='';}catch(e){status.textContent=e.message}}
+function render(){grid.replaceChildren();const current=teachers.find(t=>t.id===select.value),checked=new Set(current?.classes||[]);for(const grade of ['G12','G11','G10'])for(let number=1;number<=9;number++){const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.value=`${grade}-${number}`;input.checked=checked.has(input.value);label.append(input,document.createTextNode(input.value));grid.append(label)}}
+select.onchange=render;panel.addEventListener('toggle',()=>{if(panel.open)load()});save.onclick=async()=>{save.disabled=true;status.textContent='保存中…';try{const id=await accountId(),classes=[...grid.querySelectorAll('input:checked')].map(x=>x.value),r=await fetch('/api/usage/teacher-classes',{method:'POST',headers:{'Content-Type':'application/json','X-IELTS-User':id},body:JSON.stringify({userId:select.value,classes})}),data=await r.json();if(!r.ok)throw Error(data.error||'保存失败');teachers=data.teachers;status.textContent='已保存';}catch(e){status.textContent=e.message}finally{save.disabled=false}};
+})();
+</script>
+<details class="panel wide"><summary>页面路由开关</summary><div id="route-options" class="toolbar"></div><p id="route-result" role="status"></p></details>
+<script>
+(() => {
+ const list=document.querySelector('#route-options'), status=document.querySelector('#route-result');
+ async function update(change) {
+
+   list.querySelectorAll('button').forEach(b=>b.disabled=true);
+   try {
+     const session=await fetch('/api/status',{cache:'no-store'}).then(r=>r.json());
+     const id=session.user?.id || '';
+     const r=await fetch('/api/usage/routes',{method:change?'POST':'GET',cache:'no-store',headers:{'X-IELTS-User':id,'Content-Type':'application/json'},body:change?JSON.stringify(change):undefined});
+     const data=await r.json();
+     if(!r.ok) throw Error(data.error||'读取失败');
+     list.replaceChildren();
+     for(const item of data.routes){
+       const b=document.createElement('button'); b.type='button'; b.setAttribute('role','switch'); b.setAttribute('aria-checked',String(item.enabled));
+       b.textContent=item.label+' '+item.path+' · '+(item.enabled?'已开启':'已关闭');
+       b.onclick=()=>update({path:item.path,enabled:!item.enabled});list.append(b);
+     }
+     status.textContent=change?'已保存':'';
+   }catch(e){status.textContent=e.message;}finally{list.querySelectorAll('button').forEach(b=>b.disabled=false);}
+ }
+ list.closest('details').addEventListener('toggle',e=>{if(e.target.open)update()});
+})();
+</script>
 <section class="cards" aria-label="关键指标" id="cards"></section>
 <section class="charts"><div class="panel"><h2>每日活跃用户</h2><p class="sub">当天有成功登录或使用请求的去重账号；未采集的日期留空。</p><div class="chart" id="active-chart"></div></div><div class="panel"><h2>每日完成练习</h2><p class="sub">按保存的练习记录计数；一份套题汇总计为一条。</p><div class="chart" id="practice-chart"></div></div></section>
 <section class="panel wide"><h2>现存练习数据概览 · 全部时间</h2><p class="sub">仅汇总现有记录；删除记录后相应变化，不代表完整历史。</p><div class="cards" id="saved-cards"></div><h2 style="margin-top:20px">练习数量最多的题目 · 前 10 项</h2><p class="sub">相同题目名称合并，重复练习分别计数。</p><div class="table-wrap"><table><thead><tr><th>题目</th><th>现存练习次数</th></tr></thead><tbody id="popular"></tbody></table></div></section><div class="columns" style="margin-top:18px"><section class="panel"><h2>最近活跃账号</h2><p class="sub">按最后一次成功使用时间排序，最多显示 100 个。</p><div class="table-wrap"><table><thead><tr><th>账号</th><th>最后活跃（北京时间）</th><th>今日请求</th><th>累计练习</th></tr></thead><tbody id="users"></tbody></table></div></section><section class="panel"><h2>服务器状态</h2><p class="sub">资源使用是当前快照，不代表并发人数上限。</p><div id="health" class="health"></div></section></div>

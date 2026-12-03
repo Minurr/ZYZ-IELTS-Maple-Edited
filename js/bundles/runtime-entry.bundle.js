@@ -69,8 +69,29 @@
     'use strict';
 
     const THREE = global.THREE;
+    const IMAGE_BACKGROUND_THEMES = new Set([
+        'landscape-pink',
+        'landscape-blue',
+        'symbols-beige',
+        'symbols-grey',
+        'topography-purple',
+        'topography-teal',
+        'butterfly',
+        'grizzly',
+        'quail',
+        'emoji-food',
+        'emoji-animals',
+        'emoji-vacation',
+        'gradient-blue',
+        'gradient-pink',
+        'gradient-orange'
+    ]);
     let themeIntentGeneration = 0;
     let pendingInitialBackground = null;
+
+    function usesStaticBackground(themeName) {
+        return themeName === 'newjeans' || themeName === 'ascii-flower' || IMAGE_BACKGROUND_THEMES.has(themeName);
+    }
 
     function cancelInitialBackground() {
         if (!pendingInitialBackground) return;
@@ -81,7 +102,7 @@
     }
 
     function startInitialBackgroundAfterPaint(themeName, generation) {
-        if (themeName === 'newjeans' || themeName === 'ascii-flower'
+        if (usesStaticBackground(themeName)
             || typeof global.requestAnimationFrame !== 'function' || typeof global.setTimeout !== 'function') {
             start(themeName);
             return;
@@ -690,7 +711,7 @@
             asciiContainer.innerHTML = '';
         }
 
-        if (themeName === 'newjeans' || themeName === 'ascii-flower') {
+        if (usesStaticBackground(themeName)) {
             try {
                 if (global.SHUIThreeBackground) {
                     global.SHUIThreeBackground.destroy();
@@ -932,7 +953,7 @@
         ];
 
         manifest['settings-tools'] = [];
-        manifest['reading-tools'] = ['js/bundles/reading-tools.bundle.js?reader=20261104-note-popover-72'];
+        manifest['reading-tools'] = ['js/bundles/reading-tools.bundle.js?reader=20261118-breaks'];
         manifest['reading-library'] = ['js/bundles/reading-library.bundle.js?nb=20261103-sheet-39'];
         manifest['vocabulary-tools'] = ['js/bundles/vocabulary.bundle.js'];
 

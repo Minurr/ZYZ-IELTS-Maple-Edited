@@ -520,8 +520,8 @@
             // Reserve Safari's separate window synchronously inside the user's click.
             // Only Safari's blocked-popup case falls back to the in-page practice frame.
             let preopenedWindow = null;
-            let forceEmbeddedPractice = false;
-            if (this._requiresEmbeddedPractice()) {
+            let forceEmbeddedPractice = options.forceEmbeddedPractice === true;
+            if (!forceEmbeddedPractice && !options.reuseWindow && this._requiresEmbeddedPractice()) {
                 try {
                     preopenedWindow = window.open('about:blank', options.windowName || '_blank');
                     if (!preopenedWindow || preopenedWindow === window) {
@@ -5246,6 +5246,8 @@
                 return;
             }
 
+            const previousIndex = session.currentIndex;
+            const examDefinition = await this._resolveReviewExamDefinition(nextEntry);
             session.currentIndex = nextIndex;
             session.windowRef = sourceWindow || windowInfo.window || session.windowRef || null;
             store.set(sessionId, session);
@@ -5258,13 +5260,12 @@
             }
 
             try {
-                await this.cleanupExamSession(examId);
+                await this.cleanupExamSession(examId, {keepActiveSessions: true});
             } catch (error) {
                 console.warn('[ReviewReplay] 清理旧题目会话失败:', error);
             }
 
-            const examDefinition = await this._resolveReviewExamDefinition(nextEntry);
-            await this.openExam(nextEntry.examId, {
+            const opened = await this.openExam(nextEntry.examId, {
                 reviewMode: true,
                 readOnly: true,
                 reviewSessionId: sessionId,
@@ -5273,6 +5274,10 @@
                 examDefinition,
                 requireRecordProvenance: true
             });
+            if (!opened) {
+                session.currentIndex = previousIndex;
+                throw new Error('无法打开该篇回放');
+            }
         },
 
         async openPracticeRecordReplay(record, options = {}) {
@@ -7007,6 +7012,8 @@
                 window.removeEventListener('message', handler);
                 this.messageHandlers.delete(examId);
             }
+
+            if (options.keepActiveSessions) return true;
 
             // 清理活动会话
             await this._discardActiveSessionsForExam(examId, {

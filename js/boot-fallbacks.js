@@ -1583,7 +1583,7 @@
 
     function _fallbackDefaultPathRoot(type) {
       if (type === 'reading') {
-        return '睡着过项目组/2. 所有文章(11.20)[192篇]/';
+        return 'ReadingPractice/';
       }
       return 'ListeningPractice/';
     }

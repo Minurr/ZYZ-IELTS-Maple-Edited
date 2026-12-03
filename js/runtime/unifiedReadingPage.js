@@ -41,7 +41,8 @@
         '.reading-explanation-card',
         '.reading-group-explanation',
         '.reading-question-explanation',
-        '.reading-question-explanation-list'
+        '.reading-question-explanation-list',
+        '.reading-explanation-row'
     ].join(', ');
     const EXPLANATION_SPLIT_KINDS = new Set([
         'single_choice',
@@ -3018,46 +3019,55 @@
         style.id = EXPLANATION_STYLE_ID;
         style.textContent = `
             .reading-explanation-card {
-                margin: 10px 0 14px;
-                padding: 10px 12px;
-                border: 1px solid rgba(37, 99, 235, 0.22);
-                border-left: 4px solid rgba(37, 99, 235, 0.9);
-                border-radius: 8px;
-                background: rgba(239, 246, 255, 0.75);
+                display: block;
+                width: 100%;
+                box-sizing: border-box;
+                clear: both;
+                margin: 14px 0 22px;
+                padding: 12px 14px;
+                border: 0;
+                border-radius: 0;
+                background: #e7eef5;
             }
             .reading-explanation-card__label {
-                font-size: 12px;
-                line-height: 1.3;
-                margin-bottom: 6px;
-                font-weight: 700;
-                color: #1d4ed8;
+                font-size: 13px;
+                line-height: 1.4;
+                margin-bottom: 4px;
+                font-weight: 650;
+                color: #3c4d5e;
             }
             .reading-explanation-card__text {
-                font-size: 14px;
-                line-height: 1.6;
-                color: #1f2937;
+                font-size: 15px;
+                line-height: 1.75;
+                color: #24303a;
                 white-space: pre-wrap;
             }
-            .reading-group-explanation {
-                margin-top: 10px;
+            .reading-group-explanation,
+            .reading-question-explanation,
+            .reading-passage-explanation {
+                margin-top: 14px;
+                margin-bottom: 24px;
             }
-            .reading-question-explanation {
-                margin-top: 8px;
+            .reading-explanation-row td {
+                padding: 0 0 8px;
+                border: 0;
+                background: transparent;
             }
             .reading-question-explanation-list {
-                margin-top: 10px;
-                padding: 10px 12px;
-                border: 1px dashed rgba(59, 130, 246, 0.45);
-                border-radius: 8px;
-                background: rgba(239, 246, 255, 0.45);
+                margin: 12px 0 20px;
+                padding: 0;
+                border: 0;
+                border-radius: 0;
+                background: transparent;
             }
             .reading-question-explanation-list h5 {
                 margin: 0 0 8px;
                 font-size: 13px;
-                color: #1e3a8a;
+                font-weight: 650;
+                color: #3c4d5e;
             }
             .reading-question-explanation-list .reading-question-explanation-item + .reading-question-explanation-item {
-                margin-top: 8px;
+                margin-top: 12px;
             }
         `;
         document.head.appendChild(style);
@@ -4232,6 +4242,46 @@
         return null;
     }
 
+    function questionExplanationAnchor(groupEl, questionId) {
+        const container = locateQuestionContainer(groupEl, questionId);
+        if (!container) {
+            return null;
+        }
+        const escaped = escapeSelector(questionId);
+        const own = container.querySelector(`#${escaped}-anchor, [name="${escaped}"], [data-question="${escaped}"], #${escaped}-target`);
+        const markers = container.querySelectorAll('input[name], [data-question]');
+        const names = new Set();
+        markers.forEach((node) => {
+            names.add(node.getAttribute('name') || node.getAttribute('data-question') || '');
+        });
+        if (names.size <= 1 || !own) {
+            return container;
+        }
+        const block = own.closest('p, li, .question-item, .tfng-item, .match-question-item, .mc-question-item, .question-row, tr');
+        if (block && block !== groupEl && !block.classList.contains('question-group') && !block.classList.contains('unified-group')) {
+            return block;
+        }
+        return container;
+    }
+
+    function placeUnderQuestion(container, card) {
+        if (!container) {
+            return false;
+        }
+        if (container.tagName === 'TR') {
+            const row = document.createElement('tr');
+            row.className = 'reading-explanation-row';
+            const cell = document.createElement('td');
+            cell.colSpan = Math.max(container.cells?.length || 1, 1);
+            cell.appendChild(card);
+            row.appendChild(cell);
+            container.insertAdjacentElement('afterend', row);
+            return true;
+        }
+        container.insertAdjacentElement('afterend', card);
+        return true;
+    }
+
     function renderGroupExplanation(groupEl, section, questionNumbers) {
         const title = section?.sectionTitle || `题型讲解（Q${questionNumbers[0] || ''}）`;
         const text = section?.text || '';
@@ -4239,6 +4289,12 @@
             return;
         }
         const card = createExplanationCard(title, text, 'reading-group-explanation');
+        const questions = Array.from(groupEl.querySelectorAll('.question-item, .tfng-item, .match-question-item, .mc-question-item, .question-row'));
+        const lastQuestion = questions[questions.length - 1];
+        if (lastQuestion) {
+            placeUnderQuestion(lastQuestion, card);
+            return;
+        }
         groupEl.appendChild(card);
     }
 
@@ -4258,10 +4314,10 @@
         questionPairs.forEach(({ questionId, number }) => {
             const text = itemMap.get(number);
             if (!text) return;
-            const container = locateQuestionContainer(groupEl, questionId);
+            const container = questionExplanationAnchor(groupEl, questionId);
             if (container) {
                 const card = createExplanationCard(`Q${number} 讲解`, text, 'reading-question-explanation');
-                container.appendChild(card);
+                placeUnderQuestion(container, card);
             } else {
                 fallback.push({ number, text });
             }
@@ -5542,6 +5598,15 @@
         const core = getAnswerMatchCore();
         const normalizedUserAnswer = normalizeAnswerForCompare(userAnswer);
         const normalizedCorrectAnswer = normalizeAnswerForCompare(correctAnswer);
+        if (!core) {
+            if (typeof normalizedCorrectAnswer === 'string' && normalizedCorrectAnswer.includes('|')) {
+                return normalizedCorrectAnswer.split('|').some((choice) => choice.trim() && compareAnswers(userAnswer, choice) === true);
+            }
+            if (Array.isArray(normalizedCorrectAnswer) && splitAnswerTokens(normalizedUserAnswer).length === 1
+                && normalizedCorrectAnswer.some((choice) => typeof choice === 'string' && choice.includes('|'))) {
+                return normalizedCorrectAnswer.some((choice) => compareAnswers(userAnswer, choice) === true);
+            }
+        }
         if (core && typeof core.compareAnswers === 'function') {
             return core.compareAnswers(normalizedUserAnswer, normalizedCorrectAnswer) === true;
         }
@@ -6688,10 +6753,21 @@
     async function initializeIndependentPractice() {
         if (!canSubmitDirectly() || state.sessionId || state.pendingInitKey) return;
         const configurationId = await global.AppData.library.getActive();
+        const params = new URLSearchParams(global.location.search);
+        const publicationId = params.get('publishedExam');
+        const returnedDraftId = publicationId && params.get('publishedHold') === '1'
+            ? `published-return:${publicationId}:${state.examId}` : null;
+        const draft = returnedDraftId && await global.AppData.recovery?.getDraft(returnedDraftId);
         if (state.sessionId || state.pendingInitKey || state.reviewMode) return;
         state.independentPractice = true;
-        state.sessionId = `independent-${createSubmissionId()}`;
+        state.sessionId = draft?.sessionId || `independent-${createSubmissionId()}`;
         state.libraryConfigurationId = configurationId ?? null;
+        if (draft?.answers) {
+            const existing = Object.fromEntries(Object.entries(collectAnswers()).filter(([, value]) =>
+                Array.isArray(value) ? value.length > 0 : String(value ?? '').trim() !== ''));
+            applyAnswersToDom({...draft.answers, ...existing});
+            updateNavStatuses();
+        }
         stopInitLoop();
         await activateReadingTiming();
         state.sessionReadySent = true;
@@ -7869,6 +7945,33 @@
         }
     }
 
+    function inlineSuiteDraftMirrorKey() {
+        return state.suiteSessionId ? `simulation-suite-draft:${state.suiteSessionId}` : null;
+    }
+
+    function persistInlineSuiteDraftMirror() {
+        const key = inlineSuiteDraftMirrorKey();
+        if (!key) return false;
+        try {
+            const draftsByExam = Object.fromEntries(state.suite.sequence.flatMap(entry => {
+                const draft = getSuiteSlot(entry.examId)?.draft;
+                return draft ? [[entry.examId, cloneDraftSafely(draft)]] : [];
+            }));
+            return global.AppData?.recovery?.windowSession?.save(key, {draftsByExam}) === true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function restoreInlineSuiteDraftMirror() {
+        const key = inlineSuiteDraftMirrorKey();
+        if (!key) return;
+        try {
+            const local = global.AppData?.recovery?.windowSession?.get(key);
+            if (local?.draftsByExam) mergeSuiteDraftPayload(local);
+        } catch (_) { /* The cloud draft can still be used. */ }
+    }
+
     function clearSimulationDraftMirror() {
         const name = getSimulationDraftSessionName();
         if (!name || !global.AppData?.recovery?.windowSession) {
@@ -7876,6 +7979,8 @@
         }
         try {
             global.AppData.recovery.windowSession.discard(name);
+            const suiteKey = inlineSuiteDraftMirrorKey();
+            if (suiteKey) global.AppData.recovery.windowSession.discard(suiteKey);
         } catch (_) {
             // AppData v2 recovery is best-effort during page teardown.
         }
@@ -8005,7 +8110,9 @@
         if (!mirroredDraft) {
             return;
         }
-        const mirrored = state.suite?.inline || persistSimulationDraftMirror(mirroredDraft);
+        const mirrored = state.suite?.inline
+            ? persistInlineSuiteDraftMirror()
+            : persistSimulationDraftMirror(mirroredDraft);
         const delivered = postMessage('SIMULATION_DRAFT_SYNC', {
             examId: state.examId,
             draft: mirroredDraft,
@@ -8363,6 +8470,7 @@
             dispatchPendingSubmission(pendingSubmission);
             return;
         }
+        let timingUnavailable = false;
         state.timingSubmitPending = true;
         syncPrimaryActionButtons();
         try {
@@ -8373,13 +8481,21 @@
             }) : [];
             await readingTimingController?.freezeAll(passages);
         } catch (error) {
-            readingFailure('RECOVERY_SAVE_FAILED', 'save-draft', error);
-            if (publishedDeadlineAt == null) global.alert?.('计时保存失败，请稍后重试提交。作答仍然保留。');
-            return;
+            timingUnavailable = true;
+            readingStep('save-draft', 'failed');
         } finally { state.timingSubmitPending = false; syncPrimaryActionButtons(); }
         const submissionSnapshot = state.suite?.inline
             ? buildInlineSuiteSubmissionSnapshot()
             : buildSubmissionSnapshot();
+        // Per-question timing is supplemental. An unconfirmed snapshot cannot
+        // be sealed with the answer record, but must not block submission.
+        if (timingUnavailable) {
+            submissionSnapshot.readingTiming = null;
+            for (const entry of submissionSnapshot.suiteEntries || []) {
+                entry.readingTiming = null;
+                entry.readingTimingUnavailable = true;
+            }
+        }
         if (state.simulationMode) {
             syncSimulationDraftSnapshot('submit');
         }
@@ -8639,6 +8755,7 @@
         await ensureSuiteDatasets(sequence);
         captureInlineSuiteDraftBeforeReinit('reinit');
         mergeSuiteDraftPayload(data || {});
+        if (!state.readOnly && !state.reviewMode) restoreInlineSuiteDraftMirror();
         const targetExamId = resolveSuiteTargetExamId(data || {}, options);
         if (!targetExamId) {
             return false;

@@ -72,7 +72,7 @@
         ];
 
         manifest['settings-tools'] = [];
-        manifest['reading-tools'] = ['js/bundles/reading-tools.bundle.js?reader=20261104-note-popover-72'];
+        manifest['reading-tools'] = ['js/bundles/reading-tools.bundle.js?reader=20261118-breaks'];
         manifest['reading-library'] = ['js/bundles/reading-library.bundle.js?nb=20261103-sheet-39'];
         manifest['vocabulary-tools'] = ['js/bundles/vocabulary.bundle.js'];
 

@@ -773,7 +773,9 @@
             if (this.state !== 'ready' || !this.driver) throw new AppDataError('BACKEND_UNAVAILABLE', 'AppData v2 is not initialized');
         }
         _latch(error) {
-            if (global.IELTSCloudTransaction && error?.cloudTransient) {
+            // A cloud request failure must not close this window's data driver.
+            // The next transaction can retry using the same in-memory answers.
+            if (global.IELTSCloudTransaction) {
                 return new AppDataError('BACKEND_UNAVAILABLE', '云端暂时不可用，请稍后重试；数据连接仍可恢复', { cause: error.message });
             }
             if (error && (error.name === 'QuotaExceededError' || error.code === 22)) return new AppDataError('QUOTA_EXCEEDED', 'IndexedDB write failed: storage quota exceeded', { cause: error.message });

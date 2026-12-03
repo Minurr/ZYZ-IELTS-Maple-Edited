@@ -1992,10 +1992,7 @@
             }, { timeout: 5000 });
         }
 
-        // 初始化引导流程（在页面初始化完成后）
-        if (typeof global.OnboardingTour !== 'undefined') {
-            global.OnboardingTour.init();
-        }
+        // 引导不自动弹出，只在用户主动打开时启动。
     }
 
     if (document.readyState === 'loading') {

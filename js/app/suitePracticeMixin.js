@@ -156,7 +156,14 @@
 
                 this._suiteRecoveryAmbiguous = false;
                 this._suiteRecoveryAmbiguousCount = 0;
-                const selected = durableCandidates[0];
+                const durable = durableCandidates[0];
+                // A cloud snapshot can predate the last successful local mirror.
+                // Prefer newer work for the same suite, but keep a finalized retry.
+                const localIsNewer = fastSnapshotSession && fastSnapshotSession.id === durable.id
+                    && durable.status !== 'finalizing'
+                    && (fastSnapshotSession.status === 'finalizing'
+                        || fastSnapshotSession.draftRevision > durable.draftRevision);
+                const selected = localIsNewer ? fastSnapshotSession : durable;
                 this._clearInstalledSuiteRecoverySession(this.currentSuiteSession);
                 this._installRestoredSuiteSession(selected);
                 this._mirrorSuiteRecoverySnapshot(this._buildSuiteRecoverySnapshot(selected, {
@@ -683,8 +690,7 @@
                         const targetId = String(sequence[session.currentIndex].examId);
                         const missingSequenceEntry = sequence.some((entry) => !byId.has(String(entry.examId)));
                         if (missingSequenceEntry || !byId.has(targetId)) {
-                            await this._discardStoredSuiteSession(session);
-                            window.showMessage && window.showMessage('未完成套题与当前题库不一致，恢复数据已清除。', 'warning');
+                            window.showMessage && window.showMessage('当前题库缺少这套题的篇目，已保留草稿。', 'warning');
                             return false;
                         }
                         session.sequence = sequence.map((entry) => {
@@ -707,12 +713,15 @@
                 session.activeExamId = targetEntry.examId;
                 session.windowRef = null;
                 session.lastUpdate = Date.now();
-                if (!await this._commitSuiteRecovery(session, { reason: 'suite-resume' })) return false;
+                // Resume can proceed from the already restored snapshot. Do not
+                // gate opening the answer page on an additional network write.
+                this._mirrorSessionToStorage(session);
+                this._commitSuiteRecovery(session, { notify: false, reason: 'suite-resume' }).catch(() => {});
 
                 let launchContext = null;
                 try {
                     launchContext = await this.openExam(targetEntry.examId, {
-                        target: 'tab',
+                        forceEmbeddedPractice: true,
                         examDefinition: targetEntry.exam,
                         windowName: session.windowName || 'ielts-suite-mode-tab',
                         suiteSessionId: session.id,
@@ -3185,7 +3194,8 @@
                         metadata: entry.metadata,
                         browseScore: entry.browseScore,
                         questionTypePerformance: entry.questionTypePerformance,
-                        readingTiming: entry.readingTiming || draft?.readingTiming || null,
+                        readingTiming: entry.rawData?.readingTimingUnavailable === true
+                            ? null : (entry.readingTiming || draft?.readingTiming || null),
                         duration: entry.duration,
                         scoreInfo: entry.scoreInfo,
                         answers: entry.answers,

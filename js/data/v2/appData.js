@@ -442,7 +442,7 @@
                 // `source` must stay: PracticeRecordSource uses metadata.source demo markers
                 // (e.g. onboarding-demo) so light/stats/achievements stay consistent with full.
                 'examId', 'examTitle', 'title', 'type', 'category', 'frequency',
-                'dataSource', 'source', 'libraryConfigurationId'
+                'dataSource', 'source', 'libraryConfigurationId', 'publishedExamId'
             ].filter((field) => hasOwn(metadata, field)).map((field) => [field, clone(metadata[field])])),
             suite: source.suite == null ? null : clone(asObject(source.suite)),
             suiteEntrySummaries: asArray(hasOwn(source, 'suiteEntries') ? source.suiteEntries : source.suiteEntrySummaries).map((entry) => lightSuiteEntry(
@@ -662,10 +662,11 @@
             const summary = projectLight(record);
             const type = String(summary.type || '').toLowerCase();
             const target = type.includes('listen') ? stats.listening : stats.reading;
-            stats.totalPractices += 1;
+            const passages = summary.suiteEntrySummaries.length || 1;
+            stats.totalPractices += passages;
             stats.totalQuestions += summary.totalQuestions;
             stats.correctAnswers += summary.correctAnswers;
-            target.practices += 1;
+            target.practices += passages;
             target.questions += summary.totalQuestions;
             target.correct += summary.correctAnswers;
         }

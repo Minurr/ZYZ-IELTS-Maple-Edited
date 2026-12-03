@@ -12,6 +12,10 @@ def register_selection_notes(app, db, user):
             note TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)''')
         con.execute('CREATE INDEX IF NOT EXISTS selection_notes_owner ON selection_notes(user_id, subject, source)')
 
+        con.execute('BEGIN IMMEDIATE')
+        if 'anchor' not in {row[1] for row in con.execute('PRAGMA table_info(selection_notes)')}:
+            con.execute("ALTER TABLE selection_notes ADD COLUMN anchor TEXT NOT NULL DEFAULT ''")
+
     @app.route('/api/selection-notes', methods=['GET', 'POST'])
     def selection_notes():
         uid = user()['id']
@@ -39,9 +43,9 @@ def register_selection_notes(app, db, user):
                         return jsonify(error='笔记已满 500 条，请先删除一些'), 400
                     note_id = secrets.token_hex(8)
                     con.execute('''INSERT INTO selection_notes
-                        (id, user_id, subject, source, title, quote, note)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)''',
-                        (note_id, uid, subject, source, title, quote, note))
+                        (id, user_id, subject, source, title, quote, note, anchor)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                        (note_id, uid, subject, source, title, quote, note, str(body.get('anchor') or '')[:40]))
                 elif action == 'remove':
                     note_id = str(body.get('id') or '')
                     if len(note_id) != 16:
@@ -53,11 +57,11 @@ def register_selection_notes(app, db, user):
                     return jsonify(error='操作无效'), 400
         with db() as con:
             if source:
-                rows = con.execute('''SELECT id, subject, source, title, quote, note, created_at
+                rows = con.execute('''SELECT id, subject, source, title, quote, note, anchor, created_at
                     FROM selection_notes WHERE user_id=? AND subject=? AND source=?
                     ORDER BY created_at DESC LIMIT 200''', (uid, subject, source)).fetchall()
             else:
-                rows = con.execute('''SELECT id, subject, source, title, quote, note, created_at
+                rows = con.execute('''SELECT id, subject, source, title, quote, note, anchor, created_at
                     FROM selection_notes WHERE user_id=? AND subject=?
                     ORDER BY created_at DESC LIMIT 200''', (uid, subject)).fetchall()
         return jsonify(notes=[dict(row) for row in rows])

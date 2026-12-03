@@ -241,11 +241,6 @@ function ensureSettings() {
                 }
             }],
             ['theme-switcher-btn-entry', function () { return typeof global.showThemeSwitcherModal === 'function' && global.showThemeSwitcherModal(); }],
-            ['show-onboarding-btn', function () {
-                return global.OnboardingTour && typeof global.OnboardingTour.start === 'function'
-                    ? global.OnboardingTour.start(true)
-                    : undefined;
-            }],
             ['external-backup-entry-btn', function () {
                 return ensureSettings().then(function () {
                     return global.ExternalBackupService && typeof global.ExternalBackupService.openModal === 'function'

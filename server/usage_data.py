@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from flask import g, jsonify, request, send_from_directory
+from flask import redirect, g, jsonify, request, send_from_directory
 from teacher_data import day as practice_day, number
 
 TZ = timezone(timedelta(hours=8))
@@ -230,6 +230,8 @@ def ensure_username_reminders(con):
 def install_usage(app, db, is_admin, data_dir, server_dir, user):
     with db() as con:
         ensure_username_reminders(con)
+        from teacher_scope import ensure as ensure_teacher_classes
+        ensure_teacher_classes(con)
     collector = UsageCollector(Path(data_dir) / 'usage.sqlite3')
     app.extensions['usage_collector'] = collector
     cache = {}
@@ -258,9 +260,44 @@ def install_usage(app, db, is_admin, data_dir, server_dir, user):
         return response
 
     @app.get('/usedata')
+    def legacy_usage():
+        return redirect('/usage')
+
+    @app.get('/usage')
     def usage_page():
         if not is_admin(): return '仅管理员可以访问维护统计。', 403
         return send_from_directory(server_dir, 'usedata.html')
+
+    @app.route('/api/usage/teacher-classes', methods=['GET', 'POST'])
+    def teacher_classes():
+        if not is_admin(): return jsonify(error='无权维护教师班级'), 403
+        from teacher_scope import ensure, GRADES, CLASSES
+        with db() as con:
+            ensure(con)
+            if request.method == 'POST':
+                body = request.get_json(silent=True) or {}
+                uid, selected = body.get('userId'), body.get('classes')
+                if not isinstance(uid, str) or not isinstance(selected, list) or len(selected) > 27:
+                    return jsonify(error='班级数据无效'), 400
+                pairs = []
+                for label in selected:
+                    parts = str(label).split('-')
+                    if len(parts) != 2 or parts[0] not in GRADES or parts[1] not in CLASSES:
+                        return jsonify(error='班级数据无效'), 400
+                    pairs.append(tuple(parts))
+                teacher = con.execute("SELECT u.id FROM users u JOIN profiles p ON p.user_id=u.id "
+                                      "WHERE u.id=? AND p.grade='English Dept.' AND p.school='sample_school'", (uid,)).fetchone()
+                if not teacher: return jsonify(error='教师账号不存在'), 404
+                con.execute('DELETE FROM teacher_classes WHERE user_id=?', (uid,))
+                con.executemany('INSERT INTO teacher_classes VALUES(?,?,?)',
+                                [(uid, grade, name) for grade, name in set(pairs)])
+            teachers = con.execute("SELECT u.id,u.name FROM users u JOIN profiles p ON p.user_id=u.id "
+                                   "WHERE p.grade='English Dept.' AND p.school='sample_school' ORDER BY u.name_key").fetchall()
+            assignments = con.execute('SELECT user_id,grade,class_name FROM teacher_classes').fetchall()
+        by_user = defaultdict(list)
+        for row in assignments: by_user[row['user_id']].append(f"{row['grade']}-{row['class_name']}")
+        return jsonify(teachers=[dict(id=row['id'], name=row['name'], classes=sorted(by_user[row['id']]))
+                                 for row in teachers])
 
     @app.get('/api/usage')
     def usage_api():

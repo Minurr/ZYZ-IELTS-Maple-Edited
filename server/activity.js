@@ -58,6 +58,7 @@
     window.IELTSActivityTrack = watch;
     window.fetch = (...args) => watch(nativeFetch(...args));
     addEventListener('click', event => {
+        if (!event.isTrusted) return;
         const element = event.target.closest?.('button,[role="button"],a[data-action],input[type="button"],input[type="submit"]');
         if (!element || element.disabled) return;
         if (current?.element === element && current.pending) {

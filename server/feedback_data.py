@@ -10,8 +10,11 @@ def install_feedback(app, db, user, is_admin, server_dir):
         con.execute(
             "CREATE TABLE IF NOT EXISTS feedback("
             "id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, created INTEGER NOT NULL, "
-            "module TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL)"
+            "module TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL, "
+            "resolved INTEGER NOT NULL DEFAULT 0)"
         )
+        if "resolved" not in {row[1] for row in con.execute("PRAGMA table_info(feedback)")}:
+            con.execute("ALTER TABLE feedback ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0")
 
     @app.post("/api/feedback")
     def submit_feedback():
@@ -49,12 +52,12 @@ def install_feedback(app, db, user, is_admin, server_dir):
             return jsonify(error="仅管理员可以查看"), 403
         with db() as con:
             rows = con.execute(
-                "SELECT f.id,f.created,f.module,f.title,f.detail,u.name "
-                "FROM feedback f JOIN users u ON u.id=f.user_id ORDER BY f.id DESC LIMIT 200"
+                "SELECT f.id,f.created,f.module,f.title,f.detail,f.resolved,u.name "
+                "FROM feedback f JOIN users u ON u.id=f.user_id ORDER BY f.resolved, f.id DESC LIMIT 200"
             ).fetchall()
         return jsonify(items=[
             dict(id=row["id"], created=row["created"], module=row["module"], title=row["title"],
-                 detail=row["detail"], name=row["name"])
+                 detail=row["detail"], name=row["name"], resolved=bool(row["resolved"]))
             for row in rows
         ])
 
@@ -71,3 +74,20 @@ def install_feedback(app, db, user, is_admin, server_dir):
         if not deleted:
             return jsonify(error="反馈已被删除或不存在"), 404
         return jsonify(ok=True)
+
+    @app.post("/api/admin/feedback/resolve")
+    def resolve_admin_feedback():
+        if not is_admin():
+            return jsonify(error="仅管理员可以处理反馈"), 403
+        body = request.get_json(silent=True) or {}
+        feedback_id = body.get("id")
+        if type(feedback_id) is not int or feedback_id < 1 or not isinstance(body.get("resolved"), bool):
+            return jsonify(error="反馈编号无效"), 400
+        with db() as con:
+            updated = con.execute(
+                "UPDATE feedback SET resolved=? WHERE id=?",
+                (1 if body["resolved"] else 0, feedback_id),
+            ).rowcount
+        if not updated:
+            return jsonify(error="反馈已被删除或不存在"), 404
+        return jsonify(ok=True, resolved=body["resolved"])

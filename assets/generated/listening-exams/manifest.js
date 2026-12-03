@@ -1,0 +1,1 @@
+window.__LISTENING_EXAM_MANIFEST__ = {};

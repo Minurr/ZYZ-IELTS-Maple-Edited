@@ -711,33 +711,31 @@ console.log('[DOM] DOM工具库已加载，统一事件委托、DOM创建和样�
                 icon: '📖',
                 entries,
                 style: { gridColumn: '1 / -1' },
-                rightButtons: [this.createBookshelfButton(), this.createEndlessModeButton(), this.createSuiteModeButton()]
+                rightButtons: [this.createEndlessModeButton(), this.createSuiteModeButton()]
             });
 
             fragment.appendChild(readingSection);
 
-            // [DISABLED] 听力入口已禁用
-            // const listeningEntries = (stats?.listening || []).filter((entry) => entry.total > 0);
-            // if (listeningEntries.length > 0) {
-            //     fragment.appendChild(this.createSection({
-            //         title: '听力',
-            //         icon: '🎧',
-            //         entries: listeningEntries,
-            //         style: { gridColumn: '1 / -1', marginTop: '40px' }
-            //     }));
-            // }
+            const listeningEntries = (stats?.listening || []).filter((entry) => entry.total > 0);
+            if (listeningEntries.length > 0) {
+                fragment.appendChild(this.createSection({
+                    title: '听力',
+                    icon: '🎧',
+                    entries: listeningEntries,
+                    style: { gridColumn: '1 / -1', marginTop: '40px' }
+                }));
+            }
 
-            // [DISABLED] 听力练习 - 频率分类入口已禁用
-            // const specialListeningEntries = (stats?.specialListening || []).filter((entry) => entry.total > 0);
-            // if (specialListeningEntries.length > 0) {
-            //     fragment.appendChild(this.createSection({
-            //         title: '听力练习 - 频率分类',
-            //         icon: '🎧',
-            //         entries: specialListeningEntries,
-            //         style: { gridColumn: '1 / -1', marginTop: '40px' },
-            //         isSpecial: true
-            //     }));
-            // }
+            const specialListeningEntries = (stats?.specialListening || []).filter((entry) => entry.total > 0);
+            if (specialListeningEntries.length > 0) {
+                fragment.appendChild(this.createSection({
+                    title: '听力练习 - 频率分类',
+                    icon: '🎧',
+                    entries: specialListeningEntries,
+                    style: { gridColumn: '1 / -1', marginTop: '40px' },
+                    isSpecial: true
+                }));
+            }
 
             this.dom.replaceContent(container, fragment);
             this.lastRender = {
@@ -4453,10 +4451,7 @@ console.log('[DOM] DOM工具库已加载，统一事件委托、DOM创建和样�
             }, { timeout: 5000 });
         }
 
-        // 初始化引导流程（在页面初始化完成后）
-        if (typeof global.OnboardingTour !== 'undefined') {
-            global.OnboardingTour.init();
-        }
+        // 引导不自动弹出，只在用户主动打开时启动。
     }
 
     if (document.readyState === 'loading') {
@@ -4741,11 +4736,6 @@ function ensureSettings() {
                 }
             }],
             ['theme-switcher-btn-entry', function () { return typeof global.showThemeSwitcherModal === 'function' && global.showThemeSwitcherModal(); }],
-            ['show-onboarding-btn', function () {
-                return global.OnboardingTour && typeof global.OnboardingTour.start === 'function'
-                    ? global.OnboardingTour.start(true)
-                    : undefined;
-            }],
             ['external-backup-entry-btn', function () {
                 return ensureSettings().then(function () {
                     return global.ExternalBackupService && typeof global.ExternalBackupService.openModal === 'function'
@@ -5236,7 +5226,19 @@ function ensureSettings() {
     }
 
     function initLicenseModal() {
-        return Promise.resolve();
+        if (licenseModalInitialized) {
+            return licenseModalInitializationPromise || Promise.resolve();
+        }
+        licenseModalInitialized = true;
+        licenseModalInitializationPromise = hasAcceptedLicense().then(function (accepted) {
+            if (!accepted) {
+                showLicenseModal();
+            }
+        }).catch(function (error) {
+            console.error('[LicenseModal] Failed to load GPL license consent:', error);
+            showLicenseModal();
+        });
+        return licenseModalInitializationPromise;
     }
 
     global.LicenseModal = Object.assign({}, global.LicenseModal || {}, {
@@ -5614,14 +5616,14 @@ function ensureSettings() {
             for (i = 0; i < mutations.length; i++) {
                 var mutation = mutations[i];
                 if (mutation.type === 'characterData') {
-                    replaceEmojiInTextNode(mutation.target);
+                    enqueue(mutation.target);
                     continue;
                 }
                 if (mutation.type !== 'childList' || !mutation.addedNodes || !mutation.addedNodes.length) {
                     continue;
                 }
                 for (j = 0; j < mutation.addedNodes.length; j++) {
-                    walkAndReplace(mutation.addedNodes[j]);
+                    enqueue(mutation.addedNodes[j]);
                 }
             }
         });
@@ -5634,7 +5636,7 @@ function ensureSettings() {
     }
 
     function bootstrap() {
-        walkAndReplace(document.body);
+        enqueue(document.body);
         observeDynamicContent();
     }
 

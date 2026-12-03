@@ -1,5 +1,7 @@
 # Local data and private question sources
 .env*
+server/data/
+data/
 *.sqlite3
 *.db
 *.gz
@@ -18,3 +20,7 @@ assets/generated/listening-translations*.json
 assets/wordlists/
 node_modules/
 __pycache__/
+
+# Empty manifests let a clean checkout build without private question banks.
+!assets/generated/reading-exams/manifest.js
+!assets/generated/listening-exams/manifest.js

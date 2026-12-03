@@ -7710,6 +7710,87 @@ body[data-bg-theme="newjeans"] .newjeans-bg-container {
     overflow: hidden;
 }
 
+.theme-bg-landscape-pink,
+.theme-bg-landscape-blue,
+.theme-bg-symbols-beige,
+.theme-bg-symbols-grey,
+.theme-bg-topography-purple,
+.theme-bg-topography-teal,
+.theme-bg-butterfly,
+.theme-bg-grizzly,
+.theme-bg-quail,
+.theme-bg-emoji-food,
+.theme-bg-emoji-animals,
+.theme-bg-emoji-vacation,
+.theme-bg-gradient-blue,
+.theme-bg-gradient-pink,
+.theme-bg-gradient-orange {
+    background-position: center;
+    background-size: cover;
+    background-repeat: no-repeat;
+}
+
+.theme-bg-landscape-pink { background-image: url("../assets/images/themes/landscape-pink.jpg"); }
+.theme-bg-landscape-blue { background-image: url("../assets/images/themes/landscape-blue.jpg"); }
+.theme-bg-symbols-beige { background-image: url("../assets/images/themes/symbols-beige.jpg"); }
+.theme-bg-symbols-grey { background-image: url("../assets/images/themes/symbols-grey.jpg"); }
+.theme-bg-topography-purple { background-image: url("../assets/images/themes/topography-purple.jpg"); }
+.theme-bg-topography-teal { background-image: url("../assets/images/themes/topography-teal.jpg"); }
+.theme-bg-butterfly { background-image: url("../assets/images/themes/butterfly.jpg"); }
+.theme-bg-grizzly { background-image: url("../assets/images/themes/grizzly.jpg"); }
+.theme-bg-quail { background-image: url("../assets/images/themes/quail.jpg"); }
+.theme-bg-emoji-food { background-image: url("../assets/images/themes/emoji-food.jpg"); }
+.theme-bg-emoji-animals { background-image: url("../assets/images/themes/emoji-animals.jpg"); }
+.theme-bg-emoji-vacation { background-image: url("../assets/images/themes/emoji-vacation.jpg"); }
+.theme-bg-gradient-blue { background-image: url("../assets/images/themes/gradient-blue.jpg"); }
+.theme-bg-gradient-pink { background-image: url("../assets/images/themes/gradient-pink.jpg"); }
+.theme-bg-gradient-orange { background-image: url("../assets/images/themes/gradient-orange.jpg"); }
+
+.photo-bg {
+    display: none;
+}
+
+body[data-bg-theme="landscape-pink"] .photo-bg,
+body[data-bg-theme="landscape-blue"] .photo-bg,
+body[data-bg-theme="symbols-beige"] .photo-bg,
+body[data-bg-theme="symbols-grey"] .photo-bg,
+body[data-bg-theme="topography-purple"] .photo-bg,
+body[data-bg-theme="topography-teal"] .photo-bg,
+body[data-bg-theme="butterfly"] .photo-bg,
+body[data-bg-theme="grizzly"] .photo-bg,
+body[data-bg-theme="quail"] .photo-bg,
+body[data-bg-theme="emoji-food"] .photo-bg,
+body[data-bg-theme="emoji-animals"] .photo-bg,
+body[data-bg-theme="emoji-vacation"] .photo-bg,
+body[data-bg-theme="gradient-blue"] .photo-bg,
+body[data-bg-theme="gradient-pink"] .photo-bg,
+body[data-bg-theme="gradient-orange"] .photo-bg {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-position: center;
+    background-size: cover;
+    background-repeat: no-repeat;
+}
+
+body[data-bg-theme="landscape-pink"] .photo-bg { background-image: url("../assets/images/themes/landscape-pink.jpg"); }
+body[data-bg-theme="landscape-blue"] .photo-bg { background-image: url("../assets/images/themes/landscape-blue.jpg"); }
+body[data-bg-theme="symbols-beige"] .photo-bg { background-image: url("../assets/images/themes/symbols-beige.jpg"); }
+body[data-bg-theme="symbols-grey"] .photo-bg { background-image: url("../assets/images/themes/symbols-grey.jpg"); }
+body[data-bg-theme="topography-purple"] .photo-bg { background-image: url("../assets/images/themes/topography-purple.jpg"); }
+body[data-bg-theme="topography-teal"] .photo-bg { background-image: url("../assets/images/themes/topography-teal.jpg"); }
+body[data-bg-theme="butterfly"] .photo-bg { background-image: url("../assets/images/themes/butterfly.jpg"); }
+body[data-bg-theme="grizzly"] .photo-bg { background-image: url("../assets/images/themes/grizzly.jpg"); }
+body[data-bg-theme="quail"] .photo-bg { background-image: url("../assets/images/themes/quail.jpg"); }
+body[data-bg-theme="emoji-food"] .photo-bg { background-image: url("../assets/images/themes/emoji-food.jpg"); }
+body[data-bg-theme="emoji-animals"] .photo-bg { background-image: url("../assets/images/themes/emoji-animals.jpg"); }
+body[data-bg-theme="emoji-vacation"] .photo-bg { background-image: url("../assets/images/themes/emoji-vacation.jpg"); }
+body[data-bg-theme="gradient-blue"] .photo-bg { background-image: url("../assets/images/themes/gradient-blue.jpg"); }
+body[data-bg-theme="gradient-pink"] .photo-bg { background-image: url("../assets/images/themes/gradient-pink.jpg"); }
+body[data-bg-theme="gradient-orange"] .photo-bg { background-image: url("../assets/images/themes/gradient-orange.jpg"); }
+
 .theme-preview-ascii {
     position: absolute;
     top: 15px;
@@ -8443,6 +8524,107 @@ body.theme-blue.blue-dark-mode #settings-view .sample_school-king-list span smal
 
 .update-log__list p {
     margin: 0;
+}
+
+.update-log__graph {
+    --cell: 22px;
+    --gap: 6px;
+    display: none;
+    width: fit-content;
+    max-width: 100%;
+    margin-top: 16px;
+    padding: 16px 18px 14px;
+    border-radius: 14px;
+    background: color-mix(in srgb, currentColor 5%, transparent);
+    overflow-x: auto;
+}
+
+.update-log__graph-head,
+.update-log__legend {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.update-log__graph-head {
+    justify-content: space-between;
+    margin-bottom: 14px;
+    color: var(--shui-text-muted, #667085);
+    font-size: 13px;
+}
+
+.update-log__calendar {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.update-log__dows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+    padding-top: 26px;
+    color: var(--shui-text-muted, #667085);
+    font-size: 12px;
+}
+
+.update-log__dows span {
+    height: var(--cell);
+    line-height: var(--cell);
+}
+
+.update-log__months,
+.update-log__weeks {
+    display: flex;
+    gap: var(--gap);
+}
+
+.update-log__months {
+    height: 20px;
+    margin-bottom: 6px;
+    color: var(--shui-text-muted, #667085);
+    font-size: 13px;
+    line-height: 20px;
+}
+
+.update-log__months span {
+    flex: 0 0 calc(var(--weeks) * var(--cell) + (var(--weeks) - 1) * var(--gap));
+    white-space: nowrap;
+}
+
+.update-log__week {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+}
+
+.update-log__day {
+    width: var(--cell);
+    height: var(--cell);
+    border-radius: 5px;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.update-log__day.is-pad {
+    visibility: hidden;
+}
+
+.update-log__day[data-level="1"] { background: #9be9a8; }
+.update-log__day[data-level="2"] { background: #40c463; }
+.update-log__day[data-level="3"] { background: #30a14e; }
+.update-log__day[data-level="4"] { background: #216e39; }
+
+.update-log__legend .update-log__day {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+}
+
+@media (min-width: 900px) {
+    .update-log__graph {
+        --cell: 28px;
+        --gap: 7px;
+    }
 }
 
 @media (max-width: 760px) {
